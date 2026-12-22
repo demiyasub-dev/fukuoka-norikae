@@ -574,6 +574,125 @@
   let delayFetchPromise = null;
   let lastDelaySuccessAt = Date.parse(store.get('delayUpdated', '') || '') || 0;
   let lastDelayFailureAt = Number(store.get('delayFailedAt', 0)) || 0;
+  const MAX_SHORTCUT_VALUE_LENGTH = 100000;
+
+  function decodeShortcutValue(value) {
+    const source = String(value || '');
+    if (source.length > MAX_SHORTCUT_VALUE_LENGTH) throw new Error('受取データが大きすぎます。');
+    const b64 = source.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+    if (b64.length % 4 === 1) throw new Error('Base64データの形式が違います。');
+    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  }
+  function plainOfficialText(input) {
+    return String(input).replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ').replace(/&nbsp;|&#160;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>').replace(/&quot;/gi, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/\s+/g, ' ');
+  }
+  function extractMinutes(text) {
+    const matches = [...String(text).matchAll(/(\d{1,3})\s*分(?:程度)?(?:の)?\s*(?:遅れ|遅延)|(?:遅れ|遅延)(?:が|約)?\s*(\d{1,3})\s*分/g)];
+    return matches.length ? Math.max(...matches.map((m) => Number(m[1] || m[2]))) : null;
+  }
+  function parseJrShortcut(raw) {
+    const t = plainOfficialText(raw);
+    const sections = [];
+    let from = 0;
+    while (true) {
+      const start = t.indexOf('●', from);
+      if (start < 0) break;
+      const next = t.indexOf('●', start + 1);
+      const section = t.slice(start, next < 0 ? start + 500 : Math.min(next, start + 500));
+      if (/^●\s*鹿児島本線/.test(section)) sections.push(section);
+      from = next < 0 ? t.length : next;
+    }
+    const areaAt = raw.indexOf('<nm>Fukuoka-Kitakyushu</nm>');
+    const areaStart = areaAt < 0 ? -1 : raw.lastIndexOf('<aif ', areaAt);
+    const areaHead = areaStart < 0 ? '' : raw.slice(areaStart, areaAt);
+    const fukuoka = /<aif all="(\d+)">/.exec(areaHead);
+    const normal = /<IDS2Web\b/.test(raw) ? !!(fukuoka && fukuoka[1] === '0') : /遅れ等の情報はありません|遅れの情報はありません|通常運行しています/.test(t);
+    const mins = extractMinutes(sections.join(' '));
+    if (normal) return 0;
+    if (mins != null && /遅延|遅れ/.test(sections.join(' '))) return mins;
+    return null;
+  }
+  function parseSubwayShortcut(raw) {
+    const lineDelays = {};
+    const t = plainOfficialText(raw);
+    const rules = [['kuko', /空港線|空港・箱崎線/], ['hako', /箱崎線|空港・箱崎線/], ['nana', /七隈線/]];
+    const normal = /通常運行しています|通常どおり運行/.test(t);
+    for (const [id, pattern] of rules) {
+      if (normal) lineDelays[id] = 0;
+      else { const ix = t.search(pattern); if (ix >= 0) { const area = t.slice(Math.max(0, ix - 100), ix + 500), mins = extractMinutes(area); if (mins != null && /遅れ|遅延/.test(area)) lineDelays[id] = mins; } }
+    }
+    return { lineDelays, recognized: normal || Object.keys(lineDelays).length > 0 };
+  }
+  function receiveShortcutData() {
+    const raw = location.hash.slice(1);
+    if (!/(?:^|&)nnr=|(?:^|&)jr=|(?:^|&)subway=/.test(raw)) return;
+    // URLSearchParams converts raw '+' to a space; preserve standard Base64 plus signs.
+    const params = new URLSearchParams(raw.replace(/\+/g, '%2B'));
+    history.replaceState(history.state, '', `${location.pathname}${location.search}`);
+    const statuses = [];
+    let nnr = null, nnrStamp = '';
+    if (params.has('nnr')) {
+      try {
+        const feed = E.parseNnrFeed(decodeShortcutValue(params.get('nnr')));
+        nnr = E.matchNnrTrainDelays(feed.trains, serviceDay(new Date()).t, E.isHoliday(serviceDay(new Date()).day));
+        nnrStamp = feed.sourceFetchedAt;
+        state.delays.autoLine.nnr = 0;
+        state.delays.autoTrip = nnr.delays;
+        state.delays.autoTripLabel = nnr.labels;
+        statuses.push('西鉄: 反映');
+      } catch (err) {
+        E.clearAutomaticDelaySource(state.delays, 'nnr');
+        statuses.push(`西鉄: 失敗 (${err.message || err})`);
+      }
+    } else {
+      E.clearAutomaticDelaySource(state.delays, 'nnr');
+      statuses.push('西鉄: 未受取');
+    }
+    if (params.has('jr')) {
+      try {
+        const delay = parseJrShortcut(decodeShortcutValue(params.get('jr')));
+        if (delay == null) {
+          E.clearAutomaticDelaySource(state.delays, 'jr');
+          statuses.push('JR: 分数を確認できず未反映');
+        }
+        else { state.delays.autoLine.jr = delay; statuses.push(`JR: ${delay ? `${delay}分遅れ` : '通常'}`); }
+      } catch (err) {
+        E.clearAutomaticDelaySource(state.delays, 'jr');
+        statuses.push(`JR: 失敗 (${err.message || err})`);
+      }
+    } else {
+      E.clearAutomaticDelaySource(state.delays, 'jr');
+      statuses.push('JR: 未受取');
+    }
+    if (params.has('subway')) {
+      try {
+        const result = parseSubwayShortcut(decodeShortcutValue(params.get('subway')));
+        if (result.recognized) {
+          E.clearAutomaticDelaySource(state.delays, 'subway');
+          Object.assign(state.delays.autoLine, result.lineDelays);
+          statuses.push('地下鉄: 反映');
+        } else {
+          E.clearAutomaticDelaySource(state.delays, 'subway');
+          statuses.push('地下鉄: 情報を判別できず未反映');
+        }
+      } catch (err) {
+        E.clearAutomaticDelaySource(state.delays, 'subway');
+        statuses.push(`地下鉄: 失敗 (${err.message || err})`);
+      }
+    } else {
+      E.clearAutomaticDelaySource(state.delays, 'subway');
+      statuses.push('地下鉄: 未受取');
+    }
+    state.delays.autoFetchedAt = new Date().toISOString();
+    saveDelays(); renderStatus(); renderDelayBanners();
+    $('#delay-updated').textContent = `ショートカットで受取: ${new Date().toLocaleString('ja-JP')}${nnrStamp ? ` / 西鉄在線データ生成: ${new Date(nnrStamp).toLocaleString('ja-JP')}` : ''}`;
+    proxyStatus.textContent = `${statuses.join(' / ')}${nnr?.unmatched ? ` / 一意に対応しなかった西鉄${nnr.unmatched}列車は未反映` : ''}`;
+  }
+  window.addEventListener('hashchange', receiveShortcutData);
 
   function validProxyUrl(value) {
     return /^https:\/\/script\.google\.com\/macros\/s\/[^/?#]+\/exec$/.test(String(value || ''));
@@ -672,6 +791,7 @@
     return requestDelayUpdate(url, { force, quiet: !force });
   }
 
+  receiveShortcutData();
   const initialProxy = readProxyFromUrl();
   if (initialProxy.supplied && !initialProxy.valid) {
     proxyStatus.textContent = 'URLの形式が違います。GAS Webアプリの /exec URL を指定してください。';

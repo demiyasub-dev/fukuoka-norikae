@@ -450,6 +450,39 @@
     return result;
   }
 
-  const api = { toMin, fmt, isHoliday, buildNetwork, search, stationTimetable, calcFare, matchNnrTrainDelays, TRIPS, STOPS, BY_PLACE };
+  // ショートカットから受け取る西鉄JSON。GAS版と同じ版・生成時刻検査を行い、
+  // 公式ページの各駅ブロックの3行単位配置から在線駅を求める。
+  const NNR_ROW_STATIONS = Array.from({ length: 50 }, (_, i) => [i === 0 ? 0 : i === 1 ? 4 : i * 3 + 1, `T${String(i + 1).padStart(2, '0')}`]);
+  function nnrStationNumberForRow(row) {
+    const n = Number(row);
+    if (!Number.isFinite(n) || !NNR_ROW_STATIONS.length) return '';
+    const nearest = NNR_ROW_STATIONS.reduce((best, item) => Math.abs(item[0] - n) < Math.abs(best[0] - n) ? item : best, NNR_ROW_STATIONS[0]);
+    return Math.abs(nearest[0] - n) <= 2 ? nearest[1] : '';
+  }
+  function clearAutomaticDelaySource(delays, source) {
+    if (!delays.autoLine) delays.autoLine = {};
+    if (source === 'nnr') {
+      delete delays.autoLine.nnr;
+      delays.autoTrip = {};
+      delays.autoTripLabel = {};
+    } else if (source === 'jr') delete delays.autoLine.jr;
+    else if (source === 'subway') for (const id of ['kuko', 'hako', 'nana']) delete delays.autoLine[id];
+  }
+  function parseNnrFeed(feed, nowMs = Date.now()) {
+    if (typeof feed === 'string') feed = JSON.parse(feed.replace(/^\uFEFF/, ''));
+    if (!feed || feed.fileVersion !== '1.0.0.0' || !Array.isArray(feed.locationObjects) || !feed.locationObjects.length) throw new Error('西鉄在線データの形式または版が違います。');
+    const m = String(feed.fileCreatedTime || '').match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/);
+    const at = m ? new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+09:00`).getTime() : NaN;
+    const age = nowMs - at;
+    if (!Number.isFinite(age) || age < -180000 || age > 180000) throw new Error('西鉄在線データが古いか、生成時刻を読めません。');
+    const trains = feed.locationObjects.flatMap((loc) => {
+      const info = (loc.trainInfoObjects || [])[0], delay = Number(loc.delay), row = Number(loc.locationRow);
+      if (!info || !Number.isFinite(delay) || delay <= 0) return [];
+      return [{ delay, trainType: info.trainType || '', destStationName: info.destStationName || '', stationNumber: nnrStationNumberForRow(row) }];
+    });
+    return { trains, sourceFetchedAt: new Date(at).toISOString(), liveCount: trains.length };
+  }
+
+  const api = { toMin, fmt, isHoliday, buildNetwork, search, stationTimetable, calcFare, matchNnrTrainDelays, parseNnrFeed, nnrStationNumberForRow, clearAutomaticDelaySource, TRIPS, STOPS, BY_PLACE };
   root.TransitEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

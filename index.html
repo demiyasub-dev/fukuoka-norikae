@@ -109,7 +109,7 @@
   <section id="screen-status" class="screen" hidden>
     <header class="appbar"><h1 class="brand">運行状況</h1></header>
     <main class="page">
-      <p class="note-box">公式の運行情報を取り込めます。西鉄はアプリの便に一意に対応できた列車だけ列車単位で反映し、対応できない遅れは下の手入力または経路詳細から設定してください。JR・地下鉄の路線単位の遅れは同じ路線の全列車に一律で反映します。遅れは今日だけ有効です。</p>
+      <p class="note-box">公式の運行情報を取り込めます。iPhoneのショートカットから開いた場合は、渡された情報を反映します。西鉄はアプリの便に一意に対応できた列車だけ列車単位で反映し、JR・地下鉄の路線単位の遅れは同じ路線の全列車に一律で反映します。遅れは今日だけ有効です。</p>
       <div class="auto-delay-controls"><label for="delay-proxy-url">GAS中継URL</label><input id="delay-proxy-url" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec"><button type="button" id="btn-delay-fetch">公式情報を取得</button><small id="delay-fetch-status" aria-live="polite">URLを設定すると利用できます。URLはこの端末に保存されます。</small></div>
       <p class="delay-updated" id="delay-updated" aria-live="polite"></p>
       <ul class="status-list" id="status-list"></ul>
