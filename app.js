@@ -248,6 +248,7 @@
     if (state.via && (state.via === state.from || state.via === state.to)) { toast('経由駅が出発・到着と同じです'); return; }
     const date = formDate();
     if (isNaN(date)) { toast('日付と時刻を入れてください'); return; }
+    refreshDelayIfDue();
     store.set('from', state.from); store.set('to', state.to); store.set('via', state.via);
     const r = { from: state.from, to: state.to, via: state.via };
     state.recent = [r, ...state.recent.filter((x) => routeLabel(x) !== routeLabel(r))].slice(0, 6);
@@ -568,20 +569,79 @@
   const updated = store.get('delayUpdated', '');
   $('#delay-updated').textContent = updated ? `最終取得: ${new Date(updated).toLocaleString('ja-JP')}` : 'まだ自動取得していません。';
 
-  $('#btn-delay-fetch').addEventListener('click', () => {
-    const url = proxyInput.value.trim();
-    if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(url)) {
-      proxyStatus.textContent = 'GAS Webアプリの /exec URL を入力してください。'; return;
+  const DELAY_REFRESH_MS = 2 * 60 * 1000;
+  const DELAY_RETRY_MS = 30 * 1000;
+  let delayFetchPromise = null;
+  let lastDelaySuccessAt = Date.parse(store.get('delayUpdated', '') || '') || 0;
+  let lastDelayFailureAt = Number(store.get('delayFailedAt', 0)) || 0;
+
+  function validProxyUrl(value) {
+    return /^https:\/\/script\.google\.com\/macros\/s\/[^/?#]+\/exec$/.test(String(value || ''));
+  }
+
+  function readProxyFromUrl() {
+    const url = new URL(window.location.href);
+    const queryHasProxy = url.searchParams.has('proxy');
+    const queryProxy = url.searchParams.get('proxy');
+    const rawHash = url.hash.startsWith('#') ? url.hash.slice(1) : url.hash;
+    const hashParams = new URLSearchParams(rawHash);
+    const hashHasProxy = hashParams.has('proxy');
+    const hashProxy = hashParams.get('proxy');
+    const supplied = queryHasProxy || hashHasProxy;
+    if (!supplied) return { supplied: false, valid: false, value: '' };
+
+    const value = queryHasProxy ? queryProxy : hashProxy;
+    if (queryHasProxy) url.searchParams.delete('proxy');
+    if (hashHasProxy) {
+      const remainingHash = rawHash.split('&').filter((part) => {
+        const rawKey = part.split('=', 1)[0];
+        try { return decodeURIComponent(rawKey.replace(/\+/g, ' ')) !== 'proxy'; }
+        catch (e) { return true; }
+      });
+      url.hash = remainingHash.length ? `#${remainingHash.join('&')}` : '';
     }
-    store.set('delayProxyUrl', url);
-    proxyStatus.textContent = '公式情報を確認しています…';
-    const callback = `fknDelayCb${Date.now()}${Math.random().toString(36).slice(2)}`;
+    history.replaceState(history.state, '', `${url.pathname}${url.search}${url.hash}`);
+
+    if (!validProxyUrl(value)) return { supplied: true, valid: false, value: '' };
+    store.set('delayProxyUrl', value);
+    proxyInput.value = value;
+    return { supplied: true, valid: true, value };
+  }
+
+  function requestDelayUpdate(url, { force = false, quiet = false } = {}) {
+    if (!validProxyUrl(url)) {
+      if (!quiet) proxyStatus.textContent = 'GAS Webアプリの /exec URL を入力してください。';
+      return Promise.resolve(false);
+    }
+    if (delayFetchPromise) return delayFetchPromise;
+    const now = Date.now();
+    if (!force && now - lastDelaySuccessAt < DELAY_REFRESH_MS) return Promise.resolve(false);
+    if (!force && now - lastDelayFailureAt < DELAY_RETRY_MS) return Promise.resolve(false);
+
+    if (!quiet) proxyStatus.textContent = '公式情報を確認しています…';
+    const callback = `fknDelayCb${now}${Math.random().toString(36).slice(2)}`;
     const script = document.createElement('script');
-    const cleanup = () => { delete window[callback]; script.remove(); clearTimeout(timer); };
-    const timer = setTimeout(() => { cleanup(); proxyStatus.textContent = '取得できませんでした。手入力を利用してください。'; }, 15000);
+    let timer = null;
+    let finish;
+    delayFetchPromise = new Promise((resolve) => { finish = resolve; });
+    const cleanup = (ok) => {
+      delete window[callback];
+      script.remove();
+      if (timer) clearTimeout(timer);
+      delayFetchPromise = null;
+      finish(ok);
+    };
+    const failed = (message) => {
+      lastDelayFailureAt = Date.now();
+      store.set('delayFailedAt', lastDelayFailureAt);
+      proxyStatus.textContent = message;
+      cleanup(false);
+    };
+    timer = setTimeout(() => failed('取得できませんでした。手入力を利用してください。'), 15000);
     window[callback] = (result) => {
-      cleanup();
-      if (!result || !result.ok || !result.fetchedAt) { proxyStatus.textContent = result?.error || '取得できませんでした。手入力を利用してください。'; return; }
+      if (!result || !result.ok || !result.fetchedAt) {
+        failed(result?.error || '取得できませんでした。手入力を利用してください。'); return;
+      }
       state.delays.autoLine = result.lineDelays || {};
       const sd = serviceDay(new Date());
       const nnr = E.matchNnrTrainDelays(result.trains || [], sd.t, E.isHoliday(sd.day));
@@ -590,15 +650,43 @@
       state.delays.autoFetchedAt = result.fetchedAt;
       const stamp = new Date(result.fetchedAt).toLocaleString('ja-JP');
       const nnrFetchedAt = result.sources?.nnr?.sourceFetchedAt;
+      lastDelaySuccessAt = Date.now();
+      lastDelayFailureAt = 0;
       store.set('delayUpdated', result.fetchedAt);
+      store.set('delayFailedAt', 0);
       $('#delay-updated').textContent = `最終取得: ${stamp}${nnrFetchedAt ? ` / 西鉄在線データ生成: ${new Date(nnrFetchedAt).toLocaleString('ja-JP')}` : ''} (西鉄は一意に対応できた便、その他は路線単位で反映)`;
       saveDelays(); renderStatus();
       proxyStatus.textContent = `${result.message || '取得しました。'}${nnr.unmatched ? ` アプリの便に一意に対応しなかった西鉄${nnr.unmatched}列車は自動反映せず、必要なら手入力してください。` : ''}`;
+      cleanup(true);
       if (state.screen === 'results' || state.screen === 'detail') runSearch(true);
     };
-    script.onerror = () => { cleanup(); proxyStatus.textContent = '中継に接続できません。手入力を利用してください。'; };
+    script.onerror = () => failed('中継に接続できません。手入力を利用してください。');
     script.src = `${url}?callback=${encodeURIComponent(callback)}&t=${Date.now()}`;
     document.head.appendChild(script);
+    return delayFetchPromise;
+  }
+
+  function refreshDelayIfDue(force = false) {
+    const url = store.get('delayProxyUrl', '');
+    if (!validProxyUrl(url)) return Promise.resolve(false);
+    return requestDelayUpdate(url, { force, quiet: !force });
+  }
+
+  const initialProxy = readProxyFromUrl();
+  if (initialProxy.supplied && !initialProxy.valid) {
+    proxyStatus.textContent = 'URLの形式が違います。GAS Webアプリの /exec URL を指定してください。';
+  }
+
+  $('#btn-delay-fetch').addEventListener('click', () => {
+    const url = proxyInput.value.trim();
+    if (!validProxyUrl(url)) {
+      proxyStatus.textContent = 'GAS Webアプリの /exec URL を入力してください。'; return;
+    }
+    store.set('delayProxyUrl', url);
+    requestDelayUpdate(url, { force: true });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshDelayIfDue();
   });
 
   // ---- 駅の時刻表 ----
@@ -652,6 +740,7 @@
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     navigator.serviceWorker.register('sw.js').catch(() => { /* 使えない環境では何もしない */ });
   }
+  refreshDelayIfDue(initialProxy.valid);
   // 見本: 起動直後から検索結果を見せる(#demo のとき)
   if (location.hash === '#demo') runSearch();
 })();
