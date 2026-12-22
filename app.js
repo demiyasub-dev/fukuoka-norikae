@@ -31,13 +31,15 @@
     const d = store.get('delays', null);
     if (!d || d.date !== opDay()) {
       store.set('shortcutSourceStates', []);
-      return { date: opDay(), line: {}, autoLine: {}, autoLineUpdatedAt: {}, autoTrip: {}, autoTripLabel: {}, autoTripUpdatedAt: {}, trip: {}, tripLabel: {} };
+      return { date: opDay(), line: {}, autoLine: {}, autoLineUpdatedAt: {}, autoTrip: {}, autoTripLabel: {}, autoTripUpdatedAt: {}, autoTripDoors: {}, autoTripDoorUpdatedAt: {}, trip: {}, tripLabel: {} };
     }
     if (!d.autoLine) d.autoLine = {};
     if (!d.autoLineUpdatedAt) d.autoLineUpdatedAt = {};
     if (!d.autoTrip) d.autoTrip = {};
     if (!d.autoTripLabel) d.autoTripLabel = {};
     if (!d.autoTripUpdatedAt) d.autoTripUpdatedAt = {};
+    if (!d.autoTripDoors) d.autoTripDoors = {};
+    if (!d.autoTripDoorUpdatedAt) d.autoTripDoorUpdatedAt = {};
     return d;
   }
   const savedShortcutNotice = store.get('shortcutNotice', null);
@@ -76,6 +78,37 @@
   function badge(line) {
     const small = /[^\x00-\x7f]/.test(line.code) ? ' small-text' : '';
     return `<span class="badge${small}" style="--c:${line.color}" title="${esc(line.name)}">${esc(line.code)}</span>`;
+  }
+  function timeMarkup(scheduled, estimated, delay, context, className = '') {
+    const from = E.fmt(scheduled), to = E.fmt(estimated);
+    const extraClass = className ? ` ${className}` : '';
+    if (delay !== 0 && from !== to) {
+      return `<span class="time-change${extraClass}" role="group" aria-label="${esc(context)}、定刻 ${from}、見込み ${to}"><span class="scheduled-time" aria-hidden="true">${from}</span><span class="time-arrow" aria-hidden="true">→</span><time class="estimated-time" aria-hidden="true">${to}</time></span>`;
+    }
+    return `<time class="time-value${extraClass}" aria-label="${esc(context)} ${to}">${to}</time>`;
+  }
+  // 定刻はその経路の列車自身の時刻。二重線は同じ列車が遅れたときだけ出す
+  function endpointTimes(net, journey) {
+    const rides = routeRideEntries(net, journey);
+    const firstDelay = rides[0]?.info.delay || 0;
+    const lastDelay = rides[rides.length - 1]?.info.delay || 0;
+    const depText = firstDelay ? `出発 定刻 ${E.fmt(journey.dep - firstDelay)}、見込み ${E.fmt(journey.dep)}` : `出発 ${E.fmt(journey.dep)}`;
+    const arrText = lastDelay ? `到着 定刻 ${E.fmt(journey.arr - lastDelay)}、見込み ${E.fmt(journey.arr)}` : `到着 ${E.fmt(journey.arr)}`;
+    return {
+      arrival: timeMarkup(journey.arr - lastDelay, journey.arr, lastDelay, '経路の到着時刻', 'time-arr'),
+      departure: timeMarkup(journey.dep - firstDelay, journey.dep, firstDelay, '経路の出発時刻', 'time-dep'),
+      arrivalDelay: lastDelay,
+      aria: `${depText}、${arrText}`,
+    };
+  }
+  // 遅れなしで検索したときの予定と比べた文(別の列車に乗るときだけ)
+  function baselineSentence(journey, comparison) {
+    if (!comparison.baseline || comparison.sameTrains) return '';
+    const diff = journey.arr - comparison.scheduledArrival;
+    const plan = `遅れなしの予定(${E.fmt(comparison.scheduledDeparture)}発 ${E.fmt(comparison.scheduledArrival)}着)`;
+    if (diff > 0) return `${plan}より${diff}分遅く着きます。`;
+    if (diff < 0) return `${plan}より${-diff}分早く着きます。`;
+    return `${plan}と同じ時刻に着きます。`;
   }
   function toast(msg) {
     const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -301,10 +334,15 @@
     const t = updatedAt ? new Date(updatedAt) : null;
     return t && !Number.isNaN(t.getTime()) ? `${pad(t.getHours())}:${pad(t.getMinutes())}取得` : '取得時刻不明';
   }
+  function autoClock(updatedAt) {
+    const t = updatedAt ? new Date(updatedAt) : null;
+    return t && !Number.isNaN(t.getTime()) ? `${pad(t.getHours())}:${pad(t.getMinutes())}` : '';
+  }
   function autoStamp(updatedAt, source, forcePrevious = false) {
     const previous = forcePrevious || sourcePrevious(source, updatedAt);
-    const when = autoTimeLabel(updatedAt);
-    return previous ? `前回の値（${when}）` : `自動取得（${when}）`;
+    const clock = autoClock(updatedAt);
+    if (!clock) return previous ? '取得時刻不明の前回の値' : '自動取得、取得時刻不明';
+    return previous ? `${clock}に取得した前回の値` : `${clock}に自動取得`;
   }
   function delaySummary() {
     const parts = [];
@@ -313,7 +351,7 @@
       if (!m) continue;
       const isAuto = state.delays.line[line.id] == null;
       const source = line.id === 'kuko' || line.id === 'hako' || line.id === 'nana' ? 'subway' : line.id;
-      const stamp = isAuto ? ` (${autoStamp(state.delays.autoLineUpdatedAt?.[line.id], source)})` : '';
+      const stamp = isAuto ? `(${autoStamp(state.delays.autoLineUpdatedAt?.[line.id], source)})` : '';
       parts.push(`${line.short} ${m}分${stamp}`);
     }
     const n = Object.keys(state.delays.trip).length;
@@ -325,9 +363,10 @@
         .filter(([id, value]) => value && sourcePrevious('nnr', state.delays.autoTripUpdatedAt?.[id]))
         .map(([id]) => state.delays.autoTripUpdatedAt?.[id]).filter(Boolean).sort();
       const latestPrevious = previousStamps[previousStamps.length - 1];
-      parts.push(`前回の値 ${autoTripCounts.previous}本 (${autoTimeLabel(latestPrevious)})`);
+      const clock = autoClock(latestPrevious);
+      parts.push(`前回の値の列車 ${autoTripCounts.previous}本(${clock ? `${clock}に取得` : '取得時刻不明'})`);
     }
-    return parts.length ? `遅れを反映中: ${parts.join('・')}` : '';
+    return parts.length ? `遅れを反映中: ${parts.join('、')}` : '';
   }
   function renderDelayBanners() {
     if (state.shortcutNotice && state.shortcutNoticeDate !== opDay()) {
@@ -337,7 +376,7 @@
     }
     const s = delaySummary();
     $('#delay-banner').hidden = !s;
-    $('#delay-banner').textContent = s ? `${s}(変える)` : '';
+    $('#delay-banner').innerHTML = s ? `<span>${esc(s)}</span><span class="delay-banner-action">変える ›</span>` : '';
     const shortcut = state.shortcutNotice;
     $('#delay-banner-search').hidden = !s && !shortcut;
     $('#delay-banner-search').textContent = [shortcut, s ? `${s}。運行状況のタブで変えられます。` : ''].filter(Boolean).join(' ');
@@ -461,6 +500,7 @@
     if (!baseJourney) return { delay: null, missed: null, baseline: false };
     const baselineRides = describe(routeRideEntries(scheduledNet, baseJourney));
     const delay = Math.max(0, journey.arr - baseJourney.arr);
+    const sameTrains = actualRides.length === baselineRides.length && actualRides.every((r, i) => r.id === baselineRides[i].id);
     const missedIndex = E.missedTransferIndex(actualRides, baselineRides);
     const missed = missedIndex > 0
       ? {
@@ -469,36 +509,39 @@
         delay,
       }
       : null;
-    return { delay, missed, baseline: true };
+    return { delay, missed, sameTrains, baseline: true, scheduledDeparture: baseJourney.dep, scheduledArrival: baseJourney.arr };
   }
 
-  // 柱の中身(乗車区間・乗換駅・乗換回数)
-  function pillContent(net, j) {
-    const parts = [];
-    const legs = j.legs;
-    for (let i = 0; i < legs.length; i++) {
-      const l = legs[i];
-      if (l.type === 'ride') {
-        const line = lineOf(net, l.route);
-        const type = infoOf(net, l).type;
-        const dl = legDelay(net, l);
-        parts.push(`<div class="seg" style="flex:${Math.max(l.arr - l.dep, 1)} 0 auto">${badge(line)}${
-          type !== '普通' ? `<span class="seg-type" style="color:${line.color}">${esc(type)}</span>` : ''
-        }${dl ? `<span class="seg-late">+${dl}分</span>` : ''}<i class="seg-bar" style="background:${line.color}"></i></div>`);
-        // 次の乗車までの乗換(徒歩・待ち時間を含む)
-        let k = i + 1;
-        while (k < legs.length && legs[k].type === 'walk') k++;
-        if (k < legs.length) {
-          const wait = legs[k].dep - l.arr;
-          parts.push(`<div class="xfer" style="flex:${Math.max(wait, 1)} 0 auto"><span class="xfer-name">${esc(net.stops[l.to].name)}</span><i class="xfer-gap"></i></div>`);
-          i = k - 1;
-        }
-      } else {
-        parts.push(`<div class="xfer" style="flex:${l.dur} 0 auto"><span class="walk-mark">徒歩</span><i class="xfer-gap"></i></div>`);
+  function journeyCard(net, journey) {
+    const entries = routeRideEntries(net, journey);
+    const comparison = compareScheduledRoute(journey);
+    const endpoints = endpointTimes(net, journey);
+    const planNote = baselineSentence(journey, comparison);
+    const steps = entries.map(({ leg, info, line }, index) => {
+      const delay = info.delay || 0;
+      const next = entries[index + 1];
+      let transfer = '';
+      if (next) {
+        const fromIndex = journey.legs.indexOf(leg), toIndex = journey.legs.indexOf(next.leg);
+        const walk = journey.legs.slice(fromIndex + 1, toIndex).filter((x) => x.type === 'walk').reduce((sum, x) => sum + x.dur, 0);
+        const wait = next.leg.dep - leg.arr;
+        const station = net.stops[leg.to].name;
+        const nextStation = net.stops[next.leg.from].name;
+        const nextDelay = next.info.delay || 0;
+        transfer = `<div class="journey-transfer"><strong>乗換 ${esc(station)}${station !== nextStation ? ` → ${esc(nextStation)}` : ''}</strong>
+          <div class="journey-transfer-times"><span>着 ${timeMarkup(leg.arr - delay, leg.arr, delay, `${station}の到着時刻`)}</span><span>発 ${timeMarkup(next.leg.dep - nextDelay, next.leg.dep, nextDelay, `${nextStation}の発車時刻`)}</span></div>
+          <small>徒歩 ${walk}分 ・乗換待ち ${wait}分</small></div>`;
       }
-    }
-    parts.push(`<div class="count">乗換<b>${j.transfers}回</b></div>`);
-    return parts.join('');
+      return `<div class="journey-leg" style="--line-color:${line.color}"><div class="journey-leg-heading">${badge(line)}<span><b>${esc(line.name)}</b><small>${esc(info.type)} ${esc(info.headsign)}行${delay ? ` ・${delay}分遅れ` : ''}</small></span></div>
+        <div class="journey-leg-times"><div><span>乗る · ${esc(net.stops[leg.from].name)}</span>${timeMarkup(leg.dep - delay, leg.dep, delay, `${net.stops[leg.from].name}の発車時刻`)}</div>
+          <div><span>降りる · ${esc(net.stops[leg.to].name)}</span>${timeMarkup(leg.arr - delay, leg.arr, delay, `${net.stops[leg.to].name}の到着時刻`)}</div></div></div>${transfer}`;
+    }).join('');
+    const aria = `${endpoints.aria}、${planNote}所要 ${journey.dur}分、乗換 ${journey.transfers}回、${journey.fare}円`;
+    return `<button type="button" class="journey-option" data-key="${esc(journey.key)}" aria-label="${esc(aria)}">
+      <div class="journey-option-summary"><span class="journey-summary-time"><small>出発</small>${endpoints.departure}</span><span class="journey-summary-arrow" aria-hidden="true">→</span><span class="journey-summary-time"><small>到着</small>${endpoints.arrival}</span>
+        ${planNote ? `<span class="journey-plan-note">${esc(planNote)}</span>` : ''}<span class="journey-metrics">所要 ${journey.dur}分 ・乗換 ${journey.transfers}回 ・${journey.fare.toLocaleString()}円</span><span class="tags">${journey.tags.map((tag) => `<i class="tag tag-${tag}">${tag}</i>`).join('')}</span></div>
+      <div class="journey-route">${steps}</div>
+    </button>`;
   }
 
   function renderResults() {
@@ -507,6 +550,8 @@
     const inner = $('#tl-inner');
     $('#tl-empty').hidden = !!list.length;
     $('#tl-wrap').hidden = !list.length;
+    $('#tl-left').hidden = true;
+    $('#tl-right').hidden = true;
     if (!list.length) {
       $('#tl-empty').textContent = state.arriveBy
         ? 'この時刻までに着く経路が見つかりません(3時間半前までに出る経路を探しています)。時刻を変えて検索してください。'
@@ -514,64 +559,17 @@
       return;
     }
     tagList(list);
-
-    // 柱の中身(路線マーク・乗換駅名)が入る最低の高さ
-    const minHeight = (j) => {
-      const rides = j.legs.filter((l) => l.type === 'ride').length;
-      const walks = j.legs.filter((l) => l.type === 'walk').length;
-      return rides * 56 + j.transfers * 34 + walks * 18 + 80;
-    };
-    // 1分あたりの高さ(px)。全部の柱に同じ値を使い、同じ時刻の発着が同じ高さにそろうようにする。
-    // どの柱も中身が入る値まで大きくする(短い経路の中身が入らないときは、ほかの柱も同じ割合で伸ばす)
-    const minDur = Math.max(5, Math.min(...list.map((j) => j.dur)));
-    const need = Math.max(...list.map((j) => minHeight(j) / Math.max(j.dur, 1)));
-    const ppm = Math.max(3, 160 / minDur, need);
-    const topT = Math.min(state.arriveBy ? Infinity : state.t0, ...list.map((j) => j.dep));
-    const HEAD = 64, COL = 72, GAP = 8, LEFT = 48;
-    const y = (t) => HEAD + (t - topT) * ppm;
-    const offset = state.arriveBy ? COL + GAP : 0;            // 到着指定のときは左端に「さらに前」の列
-
-    let maxBottom = 0;
-    const cols = list.map((j, i) => {
-      const top = y(j.dep);
-      const h = Math.max((j.arr - j.dep) * ppm, minHeight(j));
-      maxBottom = Math.max(maxBottom, top + h);
-      const x = LEFT + offset + i * (COL + GAP);
-      const late = j.legs.some((l) => legDelay(net, l)) ? ' late' : '';
-      return `<button type="button" class="col" data-key="${esc(j.key)}" style="left:${x}px" aria-label="${E.fmt(j.dep)}発 ${E.fmt(j.arr)}着 ${j.dur}分 乗換${j.transfers}回 ${j.fare}円 乗車${j.ride}分">
-        <div class="col-head" style="top:${top - 44}px"><span class="dur num">${j.dur}分</span><time class="time-dep">${E.fmt(j.dep)}</time></div>
-        <div class="pill" style="top:${top}px;height:${h}px">${pillContent(net, j)}</div>
-        <div class="col-foot" style="top:${top + h + 6}px"><time class="time-arr${late}">${E.fmt(j.arr)}</time><span class="fare">${j.fare.toLocaleString()}円</span>
-          <span class="tags">${j.tags.map((t) => `<i class="tag tag-${t}">${t}</i>`).join('')}</span></div>
-      </button>`;
-    });
-    const n = list.length;
-    const width = LEFT + offset + n * (COL + GAP) + COL + LEFT;
-    const height = maxBottom + 90;
-    const moreX = LEFT + offset + n * (COL + GAP);
-    let grid = '';
-    for (let h = Math.ceil(topT / 60) * 60; HEAD + (h - topT) * ppm < height - 90; h += 60) {
-      grid += `<i class="tl-hour" style="top:${y(h)}px;width:${width}px"></i>`;
-    }
-    inner.style.width = width + 'px';
-    inner.style.height = height + 'px';
-    const lineY = state.arriveBy ? y(state.t0) + 30 : y(state.t0) - 54;
-    inner.innerHTML = grid +
-      `<i class="tl-now" style="top:${lineY}px;width:${width}px"></i>` +
-      cols.join('') +
-      (state.arriveBy
-        ? `<div class="more-col" style="left:${LEFT}px;top:${HEAD}px;height:${Math.max(200, maxBottom - HEAD)}px"><button type="button" id="btn-earlier">さらに前の経路</button></div>`
-        : `<div class="more-col" style="left:${moreX}px;top:${HEAD}px;height:${Math.max(200, maxBottom - HEAD)}px"><button type="button" id="btn-more">さらに後の経路</button></div>`);
-    $('#tl-wrap').querySelector('.tl-now-label')?.remove();
-    $('#tl-wrap').insertAdjacentHTML('beforeend', `<span class="tl-now-label" style="top:${lineY - 10}px">${E.fmt(state.t0)}${state.arriveBy ? 'まで' : ''}</span>`);
+    inner.style.width = '100%';
+    inner.style.height = 'auto';
+    inner.innerHTML = list.map((journey) => journeyCard(net, journey)).join('') +
+      `<button type="button" class="journey-more" id="${state.arriveBy ? 'btn-earlier' : 'btn-more'}">${state.arriveBy ? 'さらに前の経路' : 'さらに後の経路'}</button>`;
     $('#btn-more')?.addEventListener('click', loadMore);
     $('#btn-earlier')?.addEventListener('click', loadEarlier);
-    updateArrows();
   }
 
   $('#tl-inner').addEventListener('click', (e) => {
-    const col = e.target.closest('.col'); if (!col) return;
-    const j = state.all.find((x) => x.key === col.dataset.key);
+    const item = e.target.closest('.journey-option'); if (!item) return;
+    const j = state.all.find((x) => x.key === item.dataset.key);
     if (j) openDetail(j);
   });
   const scroller = $('#tl-scroll');
@@ -590,8 +588,10 @@
     state.current = j;
     const comparison = compareScheduledRoute(j);
     const rows = [];
-    const stopRow = (time, stop, label) =>
-      `<li class="stop-row"><time>${time != null ? E.fmt(time) : ''}</time><i class="nd"></i><span class="stop-name">${esc(stop.name)}<small>${esc(label || '')}</small></span></li>`;
+    const stopRow = (time, stop, label, scheduledTime = null, delay = 0, labelHtml = null) => {
+      const timeHtml = time == null ? '' : timeMarkup(scheduledTime == null ? time : scheduledTime, time, delay, `${stop.name}の時刻`, 'stop-time');
+      return `<li class="stop-row"><span class="stop-time-wrap">${timeHtml}</span><i class="nd"></i><span class="stop-name">${esc(stop.name)}${labelHtml != null ? `<small class="station-time-lines">${labelHtml}</small>` : label ? `<small>${esc(label)}</small>` : ''}</span></li>`;
+    };
 
     j.legs.forEach((l, i) => {
       const prev = j.legs[i - 1];
@@ -599,17 +599,25 @@
         const route = net.routes[l.route];
         const info = infoOf(net, l);
         const line = lineOf(net, l.route);
-        if (!prev || prev.type !== 'ride' || prev.to !== l.from) rows.push(stopRow(l.dep, net.stops[l.from], `${E.fmt(l.dep)} 発`));
-        else rows.push(stopRow(l.dep, net.stops[l.from], `${E.fmt(prev.arr)} 着 / ${E.fmt(l.dep)} 発`));
-        const mids = [];
-        for (let p = l.fromPos + 1; p < l.toPos; p++) mids.push(`<span class="num">${E.fmt(route.dep[l.trip][p])}</span><span>${esc(net.stops[route.stops[p]].name)}</span>`);
-        const cur = state.delays.trip[info.id];
         const delay = info.delay || 0, origin = delay ? delayOrigin(info, line) : '';
+        const subwayDoors = E.fixedDoorCount(line.id);
+        const doorValue = line.id === 'nnr' ? state.delays.autoTripDoors?.[info.id] : subwayDoors ? { doors: subwayDoors } : null;
+        const doorStamp = state.delays.autoTripDoorUpdatedAt?.[info.id];
+        const doorLabel = doorValue ? `${doorValue.cars ? `${doorValue.cars}両・` : ''}${doorValue.doors}ドア${doorStamp && sourcePrevious('nnr', doorStamp) ? ` (前回の値・${autoTimeLabel(doorStamp)})` : ''}` : '';
+        if (!prev || prev.type !== 'ride' || prev.to !== l.from) rows.push(stopRow(l.dep, net.stops[l.from], '乗車', l.dep - delay, delay));
+        else {
+          const prevDelay = legDelay(net, prev);
+          const transferTimes = `<span class="station-time-line">着 ${timeMarkup(prev.arr - prevDelay, prev.arr, prevDelay, `${net.stops[l.from].name}の到着時刻`)}</span><span class="station-time-line">発 ${timeMarkup(l.dep - delay, l.dep, delay, `${net.stops[l.from].name}の発車時刻`)}</span>`;
+          rows.push(stopRow(null, net.stops[l.from], '', null, 0, transferTimes));
+        }
+        const mids = [];
+        for (let p = l.fromPos + 1; p < l.toPos; p++) mids.push(`<span class="mids-time">${timeMarkup(route.dep[l.trip][p] - delay, route.dep[l.trip][p], delay, `${net.stops[route.stops[p]].name}の時刻`)}</span><span>${esc(net.stops[route.stops[p]].name)}</span>`);
+        const cur = state.delays.trip[info.id];
         const opts = DELAY_STEPS.map((m) => `<option value="${m}"${(cur ?? -1) === m ? ' selected' : ''}>${m ? m + '分遅れ' : '遅れなし'}</option>`).join('');
         rows.push(`<li class="leg-row"><span></span><i class="lr" style="background:${line.color}"></i><div class="leg-body">
           <div class="leg-head">${badge(line)}<div><div class="leg-name">${esc(line.name)}</div><div class="leg-sub">${esc(info.type)} ${esc(info.headsign)}行${info.delay ? ` <b class="late-text">${info.delay}分遅れで計算</b>` : ''}</div></div></div>
-          <div class="leg-times"><div><span>乗る</span><b>${E.fmt(l.dep - delay)}${delay ? ` → ${E.fmt(l.dep)}` : ''}</b><small>${esc(net.stops[l.from].name)}${delay ? ` ・${delay}分遅れ` : ''}</small></div><div><span>降りる</span><b>${E.fmt(l.arr - delay)}${delay ? ` → ${E.fmt(l.arr)}` : ''}</b><small>${esc(net.stops[l.to].name)}${origin ? ` ・${esc(origin)}` : ''}</small></div></div>
-          <div class="leg-sub">${l.toPos - l.fromPos}駅 ・ ${l.arr - l.dep}分${origin ? ` ・遅れ: ${esc(origin)}` : ''}</div>
+          <div class="leg-times"><div><span>乗る</span><b>${timeMarkup(l.dep - delay, l.dep, delay, `${net.stops[l.from].name}の発車時刻`)}</b><small>${esc(net.stops[l.from].name)}${delay ? ` ・${delay}分遅れ` : ''}</small></div><div><span>降りる</span><b>${timeMarkup(l.arr - delay, l.arr, delay, `${net.stops[l.to].name}の到着時刻`)}</b><small>${esc(net.stops[l.to].name)}${origin ? ` ・${esc(origin)}` : ''}</small></div></div>
+          <div class="leg-sub">${l.toPos - l.fromPos}駅 ・ ${l.arr - l.dep}分${origin ? ` ・遅れ: ${esc(origin)}` : ''}${doorLabel ? ` ・<span class="door-count">${esc(doorLabel)}</span>` : ''}</div>
           ${line.id === 'nnr' ? posLink('西鉄の走行位置を見る') : ''}
           ${mids.length ? `<button type="button" class="mid-toggle" data-mid="${i}">途中の駅(${mids.length})</button><div class="mids" id="mid-${i}" hidden>${mids.join('')}</div>` : ''}
           <label class="trip-delay">この列車の遅れ <select data-trip="${esc(info.id)}" data-label="${esc(`${E.fmt(l.dep - (info.delay || 0))} ${net.stops[l.from].name}発 ${line.short} ${info.type} ${info.headsign}行`)}"><option value="">${cur == null ? '路線の設定のまま' : '列車の指定を外す'}</option>${opts}</select></label>
@@ -620,8 +628,8 @@
           while (k < j.legs.length && j.legs[k].type === 'walk') { walk += j.legs[k].dur; k++; }
           const transfer = j.legs[k]?.type === 'ride' ? j.legs[k].dep - l.arr : null;
           const lateRisk = transfer != null && transfer < walk;
-          const note = transfer == null ? `${E.fmt(l.arr)} 着` : `${E.fmt(l.arr)} 着 ・乗換 ${transfer}分(徒歩 ${walk}分)${lateRisk ? ' ・遅れで乗換不可' : ''}`;
-          rows.push(stopRow(l.arr, net.stops[l.to], note));
+          const note = transfer == null ? '到着' : `乗換 ${transfer}分 (徒歩 ${walk}分)${lateRisk ? ' ・遅れで乗換不可' : ''}`;
+          rows.push(stopRow(l.arr, net.stops[l.to], note, l.arr - delay, delay));
           if (lateRisk) rows.push(`<li class="transfer-alert">遅れで乗換時間が徒歩分を下回っています。駅係員に確認してください。</li>`);
         }
       } else {
@@ -630,24 +638,29 @@
         const wait = next && next.type === 'ride' ? next.dep - l.arr : 0;
         rows.push(`<li class="leg-row"><span></span><i class="lr walk"></i><div class="leg-body"><div class="leg-name">徒歩 ${l.dur}分</div>${
           wait > 0 ? `<div class="leg-sub">乗換の待ち時間 ${wait}分</div>` : ''}</div></li>`);
-        if (!next) rows.push(stopRow(l.arr, net.stops[l.to], '到着'));
+        if (!next) {
+          let lastRideDelay = 0;
+          for (let k = i - 1; k >= 0; k--) if (j.legs[k].type === 'ride') { lastRideDelay = legDelay(net, j.legs[k]); break; }
+          rows.push(stopRow(l.arr, net.stops[l.to], '到着', l.arr - lastRideDelay, lastRideDelay));
+        }
       }
     });
 
-    const totalDelay = comparison.delay;
-    const arrivalTripDelay = E.finalRideDelay(routeRideEntries(net, j).map(({ info }) => ({ delay: info.delay })));
-    const missedText = comparison.missed && totalDelay
+    const endpoints = endpointTimes(net, j);
+    const diff = comparison.baseline && !comparison.sameTrains ? j.arr - comparison.scheduledArrival : 0;
+    const missedText = comparison.missed && diff > 0
       ? comparison.missed.alternateLine
-        ? `定刻なら${comparison.missed.train.headsign}行へ乗換予定でしたが、遅れで別路線を利用し、到着が${totalDelay}分遅くなります。`
-        : `定刻なら乗れた${comparison.missed.train.headsign}行に乗れず、${comparison.missed.stop}で次の便になり、到着が${totalDelay}分遅くなります。`
+        ? `遅れなしなら${comparison.missed.train.headsign}行へ乗り換える予定でしたが、遅れのため別の路線を使います。`
+        : `遅れなしなら乗れた${comparison.missed.train.headsign}行に乗れず、${comparison.missed.stop}で次の便に乗ります。`
       : '';
-    const delayText = comparison.baseline
-      ? totalDelay ? `合計 ${totalDelay}分遅れ` : '遅れなし'
-      : arrivalTripDelay ? `到着便は定刻より${arrivalTripDelay}分遅れ` : '到着便は定刻';
+    const planNote = baselineSentence(j, comparison);
+    const delayText = diff > 0 ? `遅れなしの予定より${diff}分遅く着く`
+      : endpoints.arrivalDelay ? `到着は定刻より${endpoints.arrivalDelay}分遅れ` : '遅れなし';
+    const noteText = missedText + planNote;
     $('#detail-body').innerHTML = `
-      <section class="sum"><p class="delay-outlook"><span>見込み ${E.fmt(j.dep)} 発 → ${E.fmt(j.arr)} 着</span><strong class="delay-total">${delayText}</strong></p>
-        ${missedText ? `<p class="transfer-alert">${esc(missedText)}</p>` : ''}
-        <div class="sum-time">${E.fmt(j.dep)}<span>→</span>${E.fmt(j.arr)}</div>
+      <section class="sum"><p class="delay-outlook"><span>経路全体の見込み時刻</span><strong class="delay-total">${delayText}</strong></p>
+        ${noteText ? `<p class="${missedText ? 'transfer-alert' : 'plan-note'}">${esc(noteText)}</p>` : ''}
+        <div class="sum-time"><span class="sum-time-endpoint"><small>出発</small>${endpoints.departure}</span><span class="sum-time-arrow" aria-hidden="true">→</span><span class="sum-time-endpoint"><small>到着</small>${endpoints.arrival}</span></div>
         <div class="sum-meta"><span>所要 <b>${j.dur}</b>分</span><span>乗車 <b>${j.ride}</b>分</span><span>乗換 <b>${j.transfers}</b>回</span><span><b>${j.fare.toLocaleString()}</b>円</span>
           <span class="tags">${(j.tags || []).map((t) => `<i class="tag tag-${t}">${t}</i>`).join('')}</span></div>
       </section>
@@ -731,7 +744,7 @@
     saveDelays(); renderStatus();
   });
   $('#btn-delay-clear').addEventListener('click', () => {
-    state.delays = { date: opDay(), line: {}, autoLine: {}, autoLineUpdatedAt: {}, autoTrip: {}, autoTripLabel: {}, autoTripUpdatedAt: {}, trip: {}, tripLabel: {} };
+    state.delays = { date: opDay(), line: {}, autoLine: {}, autoLineUpdatedAt: {}, autoTrip: {}, autoTripLabel: {}, autoTripUpdatedAt: {}, autoTripDoors: {}, autoTripDoorUpdatedAt: {}, trip: {}, tripLabel: {} };
     state.shortcutNotice = '';
     state.shortcutNoticeDate = '';
     store.set('shortcutNotice', null);
@@ -827,6 +840,7 @@
         nnrStamp = feed.sourceFetchedAt;
         E.mergeAutomaticLineDelays(state.delays, { nnr: 0 }, receivedAt);
         E.mergeAutomaticTripDelays(state.delays, nnr.delays, nnr.labels, receivedAt);
+        E.mergeAutomaticTripDoors(state.delays, nnr.doors, receivedAt);
         statuses.push('西鉄: 反映');
       } catch (err) {
         statuses.push(`西鉄: 失敗 (${err.message || err})`);
@@ -957,6 +971,7 @@
       const sd = serviceDay(new Date());
       const nnr = E.matchNnrTrainDelays(result.trains || [], sd.t, E.isHoliday(sd.day));
       E.mergeAutomaticTripDelays(state.delays, nnr.delays, nnr.labels, result.sources?.nnr?.sourceFetchedAt || fetchedAt);
+      E.mergeAutomaticTripDoors(state.delays, nnr.doors, result.sources?.nnr?.sourceFetchedAt || fetchedAt);
       state.delays.autoFetchedAt = result.fetchedAt;
       const stamp = new Date(result.fetchedAt).toLocaleString('ja-JP');
       const nnrFetchedAt = result.sources?.nnr?.sourceFetchedAt;

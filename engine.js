@@ -113,6 +113,11 @@
     const arrival = estimatedTripArrival(trip, delay);
     return arrival != null && arrival < now;
   }
+  // Fukuoka City Subway FY2025 business overview: https://subway.city.fukuoka.lg.jp/subway/about/pdf/subway_all.pdf
+  // Airport/Hakozaki line stock listed there has 4 doors per side; Nanakuma line stock has 3.
+  function fixedDoorCount(lineId) {
+    return ({ kuko: 4, hako: 4, nana: 3 })[lineId] || null;
+  }
   function missedTransferIndex(actualRides, baselineRides) {
     let common = 0;
     while (common < baselineRides.length && common < actualRides.length && baselineRides[common].id === actualRides[common].id) common++;
@@ -153,7 +158,7 @@
   // 西鉄在線APIの列車を時刻表の便へ結びつける。行先・種別・在線駅・遅延補正後の
   // 到着時刻が合い、最良候補が十分離れている場合だけ自動便遅れにする。
   function matchNnrTrainDelays(liveTrains, now, holiday) {
-    const delays = {}, labels = {};
+    const delays = {}, labels = {}, doors = {}, ambiguousDoors = new Set();
     let unmatched = 0;
     const line = LINE_BY_ID.get('nnr');
     const trips = TRIPS[holiday ? 'holiday' : 'weekday'];
@@ -173,8 +178,15 @@
       const trip = candidates[0].trip;
       delays[trip.id] = Math.max(delays[trip.id] || 0, delay);
       labels[trip.id] = `${fmt(trip.dep[0])} ${trip.type} ${trip.headsign}行`;
+      const cars = Number(live.cars), doorsOfCar = Number(live.doors);
+      if (Number.isInteger(cars) && cars > 0 && Number.isInteger(doorsOfCar) && doorsOfCar > 0) {
+        const value = { cars, doors: doorsOfCar };
+        if (doors[trip.id] && (doors[trip.id].cars !== cars || doors[trip.id].doors !== doorsOfCar)) ambiguousDoors.add(trip.id);
+        else doors[trip.id] = value;
+      }
     }
-    return { delays, labels, unmatched };
+    for (const id of ambiguousDoors) delete doors[id];
+    return { delays, labels, doors, unmatched };
   }
 
   // 系統の pos 番目の駅を time 以降に出る最初の列車
@@ -508,12 +520,16 @@
     if (!delays.autoLine) delays.autoLine = {};
     if (!delays.autoLineUpdatedAt) delays.autoLineUpdatedAt = {};
     if (!delays.autoTripUpdatedAt) delays.autoTripUpdatedAt = {};
+    if (!delays.autoTripDoors) delays.autoTripDoors = {};
+    if (!delays.autoTripDoorUpdatedAt) delays.autoTripDoorUpdatedAt = {};
     if (source === 'nnr') {
       delete delays.autoLine.nnr;
       delete delays.autoLineUpdatedAt.nnr;
       delays.autoTrip = {};
       delays.autoTripLabel = {};
       delays.autoTripUpdatedAt = {};
+      delays.autoTripDoors = {};
+      delays.autoTripDoorUpdatedAt = {};
     } else if (source === 'jr') { delete delays.autoLine.jr; delete delays.autoLineUpdatedAt.jr; }
     else if (source === 'subway') for (const id of ['kuko', 'hako', 'nana']) { delete delays.autoLine[id]; delete delays.autoLineUpdatedAt[id]; }
   }
@@ -537,6 +553,16 @@
       delays.autoTripUpdatedAt[id] = fetchedAt;
     }
   }
+  function mergeAutomaticTripDoors(delays, updates, fetchedAt) {
+    delays.autoTripDoors ||= {};
+    delays.autoTripDoorUpdatedAt ||= {};
+    for (const [id, value] of Object.entries(updates || {})) {
+      const cars = Number(value?.cars), doors = Number(value?.doors);
+      if (!Number.isInteger(cars) || cars <= 0 || !Number.isInteger(doors) || doors <= 0) continue;
+      delays.autoTripDoors[id] = { cars, doors };
+      delays.autoTripDoorUpdatedAt[id] = fetchedAt;
+    }
+  }
   function parseNnrFeed(feed, nowMs = Date.now()) {
     if (typeof feed === 'string') {
       try { feed = JSON.parse(feed.replace(/^\uFEFF/, '')); }
@@ -550,11 +576,11 @@
     const trains = feed.locationObjects.flatMap((loc) => {
       const info = (loc.trainInfoObjects || [])[0], delay = Number(loc.delay), row = Number(loc.locationRow);
       if (!info || !Number.isFinite(delay) || delay < 0) return [];
-      return [{ delay, trainType: info.trainType || '', destStationName: info.destStationName || '', stationNumber: nnrStationNumberForRow(row) }];
+      return [{ delay, trainType: info.trainType || '', destStationName: info.destStationName || '', stationNumber: nnrStationNumberForRow(row), cars: info.carsOfTrain, doors: info.doorsOfCar }];
     });
     return { trains, sourceFetchedAt: new Date(at).toISOString(), liveCount: trains.length };
   }
 
-  const api = { toMin, fmt, isHoliday, buildNetwork, search, stationTimetable, calcFare, matchNnrTrainDelays, parseNnrFeed, nnrStationNumberForRow, clearAutomaticDelaySource, mergeAutomaticLineDelays, mergeAutomaticTripDelays, delaySourceOf, delayOf, baselineJourneyAtRank, isTopRankedJourney, finalRideDelay, countAutomaticTripFreshness, estimatedTripArrival, tripArrivalHasPassed, missedTransferIndex, TRIPS, STOPS, BY_PLACE };
+  const api = { toMin, fmt, isHoliday, buildNetwork, search, stationTimetable, calcFare, matchNnrTrainDelays, parseNnrFeed, nnrStationNumberForRow, clearAutomaticDelaySource, mergeAutomaticLineDelays, mergeAutomaticTripDelays, mergeAutomaticTripDoors, fixedDoorCount, delaySourceOf, delayOf, baselineJourneyAtRank, isTopRankedJourney, finalRideDelay, countAutomaticTripFreshness, estimatedTripArrival, tripArrivalHasPassed, missedTransferIndex, TRIPS, STOPS, BY_PLACE };
   root.TransitEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);
