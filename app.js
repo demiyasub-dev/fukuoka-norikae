@@ -29,12 +29,20 @@
   function opDay() { return ymd(serviceDay(new Date()).day); }
   function loadDelays() {
     const d = store.get('delays', null);
-    if (!d || d.date !== opDay()) return { date: opDay(), line: {}, autoLine: {}, autoTrip: {}, autoTripLabel: {}, trip: {}, tripLabel: {} };
+    if (!d || d.date !== opDay()) {
+      store.set('shortcutSourceStates', []);
+      return { date: opDay(), line: {}, autoLine: {}, autoLineUpdatedAt: {}, autoTrip: {}, autoTripLabel: {}, autoTripUpdatedAt: {}, trip: {}, tripLabel: {} };
+    }
     if (!d.autoLine) d.autoLine = {};
+    if (!d.autoLineUpdatedAt) d.autoLineUpdatedAt = {};
     if (!d.autoTrip) d.autoTrip = {};
     if (!d.autoTripLabel) d.autoTripLabel = {};
+    if (!d.autoTripUpdatedAt) d.autoTripUpdatedAt = {};
     return d;
   }
+  const savedShortcutNotice = store.get('shortcutNotice', null);
+  const currentShortcutNotice = savedShortcutNotice?.date === opDay() ? (savedShortcutNotice.message || '') : '';
+  if (savedShortcutNotice && !currentShortcutNotice) store.set('shortcutNotice', null);
 
   const state = {
     from: hasPlace(store.get('from', '')) ? store.get('from') : '天神',
@@ -48,10 +56,12 @@
     stationDay: null,
     pickTarget: 'from',
     favs: store.get('favs', []).filter(hasPlace),
+    shortcutNotice: currentShortcutNotice,
+    shortcutNoticeDate: currentShortcutNotice ? savedShortcutNotice.date : '',
     all: [], shown: 0, sort: 'all', t0: 0, date: null, net: null, current: null,
   };
 
-  const hasDelays = () => Object.values(state.delays.line).some(Boolean) || Object.values(state.delays.autoLine || {}).some(Boolean) || Object.keys(state.delays.trip).length > 0 || Object.keys(state.delays.autoTrip || {}).length > 0;
+  const hasDelays = () => Object.values(state.delays.line).some(Boolean) || Object.values(state.delays.autoLine || {}).some(Boolean) || Object.keys(state.delays.trip).length > 0 || Object.values(state.delays.autoTrip || {}).some(Boolean);
   const nets = {};
   function netFor(holiday, withDelays = true) {
     const key = `${holiday}|${withDelays ? JSON.stringify([state.delays.line, state.delays.autoLine, state.delays.trip, state.delays.autoTrip]) : ''}`;
@@ -82,6 +92,13 @@
     if (push) history.pushState({ screen: name }, '');
     window.scrollTo(0, 0);
     state.screen = name;
+    $('#quick-search').hidden = name !== 'results' && name !== 'detail';
+    if ($('#quick-search').hidden) {
+      $('#quick-search').classList.remove('expanded');
+      $('#quick-extra').hidden = true;
+      $('#quick-expand').setAttribute('aria-expanded', 'false');
+      $('#quick-expand').setAttribute('aria-label', '検索条件の詳細を開く');
+    } else renderQuickSearch();
   }
   window.addEventListener('popstate', (e) => show((e.state && e.state.screen) || 'search', false));
   document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => history.back()));
@@ -97,6 +114,7 @@
     $('#in-date').value = ymd(d);
     $('#in-time').value = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
     updateDayNote();
+    renderQuickSearch();
   }
   function formDate() {
     const [y, m, d] = $('#in-date').value.split('-').map(Number);
@@ -124,7 +142,51 @@
     $('#btn-via-clear').hidden = !state.via;
     $('#station-value').textContent = state.station;
     renderFavs();
+    renderQuickSearch();
   }
+  function renderQuickSearch() {
+    if (!$('#quick-search')) return;
+    const expanded = $('#quick-search').classList.contains('expanded');
+    $('#quick-from').textContent = expanded ? state.from : `${state.from} → ${state.to}`;
+    $('#quick-to').textContent = state.to;
+    const [dateYear, dateMonth, dateDay] = ($('#quick-date').value || '').split('-').map(Number);
+    $('#quick-date-label').textContent = dateYear ? `${dateMonth}/${dateDay}` : '';
+    $('#quick-time-label').textContent = $('#quick-time').value || '';
+    if (!expanded) {
+      $('#quick-expand').textContent = `${state.from} → ${state.to}`;
+      $('#quick-expand').title = `${state.from}から${state.to}。押して駅を編集`;
+    }
+    $('#quick-via-value').textContent = state.via || '指定なし';
+    $('#quick-via-clear').hidden = !state.via;
+    if (document.activeElement !== $('#quick-date')) $('#quick-date').value = $('#in-date').value;
+    if (document.activeElement !== $('#quick-time')) $('#quick-time').value = $('#in-time').value;
+    document.querySelectorAll('#quick-time-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.timeMode));
+  }
+  function syncQuickSearch() {
+    $('#in-date').value = $('#quick-date').value;
+    $('#in-time').value = $('#quick-time').value;
+    updateDayNote();
+    renderQuickSearch();
+  }
+  $('#quick-expand').addEventListener('click', () => {
+    const expanded = !$('#quick-search').classList.contains('expanded');
+    $('#quick-search').classList.toggle('expanded', expanded);
+    $('#quick-extra').hidden = !expanded;
+    $('#quick-expand').textContent = expanded ? '閉じる⌃' : '詳細⌄';
+    $('#quick-expand').setAttribute('aria-expanded', String(expanded));
+    $('#quick-expand').setAttribute('aria-label', expanded ? '検索条件の詳細を閉じる' : '検索条件の詳細を開く');
+    renderQuickSearch();
+  });
+  $('#quick-swap').addEventListener('click', () => { [state.from, state.to] = [state.to, state.from]; renderOD(); });
+  $('#quick-now').addEventListener('click', () => { setNow(); renderQuickSearch(); });
+  $('#quick-via-clear').addEventListener('click', () => { state.via = ''; store.set('via', ''); renderOD(); });
+  $('#quick-time-mode').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-mode]'); if (!b) return;
+    state.timeMode = b.dataset.mode; renderTimeMode(); renderQuickSearch();
+  });
+  $('#quick-search').addEventListener('submit', (e) => { e.preventDefault(); syncQuickSearch(); runSearch(); });
+  $('#quick-date').addEventListener('change', syncQuickSearch);
+  $('#quick-time').addEventListener('change', syncQuickSearch);
   function renderTimeMode() {
     document.querySelectorAll('#time-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.timeMode));
   }
@@ -225,21 +287,60 @@
   });
 
   // ---- 検索 ----
+  function sourceName(source) { return source === 'nnr' ? '西鉄' : source === 'jr' ? 'JR' : '地下鉄'; }
+  function sourcePrevious(source, updatedAt) {
+    if (!updatedAt) return true;
+    const status = store.get('shortcutSourceStates', []).find((x) => x.name === sourceName(source));
+    if (!status) return true;
+    if (/失敗|未受取|未反映|判別できず|確認できず|取得できず|unavailable|unknown/i.test(status.status || '')) return true;
+    const attempt = Date.parse(status.atIso || '');
+    const valueAt = Date.parse(updatedAt);
+    return Number.isFinite(attempt) && Number.isFinite(valueAt) && attempt > valueAt + 1000;
+  }
+  function autoTimeLabel(updatedAt) {
+    const t = updatedAt ? new Date(updatedAt) : null;
+    return t && !Number.isNaN(t.getTime()) ? `${pad(t.getHours())}:${pad(t.getMinutes())}取得` : '取得時刻不明';
+  }
+  function autoStamp(updatedAt, source, forcePrevious = false) {
+    const previous = forcePrevious || sourcePrevious(source, updatedAt);
+    const when = autoTimeLabel(updatedAt);
+    return previous ? `前回の値（${when}）` : `自動取得（${when}）`;
+  }
   function delaySummary() {
     const parts = [];
-    for (const line of D.LINES) { const m = state.delays.line[line.id] ?? state.delays.autoLine?.[line.id]; if (m) parts.push(`${line.short} ${m}分`); }
+    for (const line of D.LINES) {
+      const m = state.delays.line[line.id] ?? state.delays.autoLine?.[line.id];
+      if (!m) continue;
+      const isAuto = state.delays.line[line.id] == null;
+      const source = line.id === 'kuko' || line.id === 'hako' || line.id === 'nana' ? 'subway' : line.id;
+      const stamp = isAuto ? ` (${autoStamp(state.delays.autoLineUpdatedAt?.[line.id], source)})` : '';
+      parts.push(`${line.short} ${m}分${stamp}`);
+    }
     const n = Object.keys(state.delays.trip).length;
     if (n) parts.push(`列車${n}本`);
-    const autoN = Object.keys(state.delays.autoTrip || {}).length;
-    if (autoN) parts.push(`西鉄自動 ${autoN}本`);
+    const autoTripCounts = E.countAutomaticTripFreshness(state.delays, (id, updatedAt) => sourcePrevious('nnr', updatedAt));
+    if (autoTripCounts.current) parts.push(`西鉄自動 ${autoTripCounts.current}本`);
+    if (autoTripCounts.previous) {
+      const previousStamps = Object.entries(state.delays.autoTrip || {})
+        .filter(([id, value]) => value && sourcePrevious('nnr', state.delays.autoTripUpdatedAt?.[id]))
+        .map(([id]) => state.delays.autoTripUpdatedAt?.[id]).filter(Boolean).sort();
+      const latestPrevious = previousStamps[previousStamps.length - 1];
+      parts.push(`前回の値 ${autoTripCounts.previous}本 (${autoTimeLabel(latestPrevious)})`);
+    }
     return parts.length ? `遅れを反映中: ${parts.join('・')}` : '';
   }
   function renderDelayBanners() {
+    if (state.shortcutNotice && state.shortcutNoticeDate !== opDay()) {
+      state.shortcutNotice = '';
+      state.shortcutNoticeDate = '';
+      store.set('shortcutNotice', null);
+    }
     const s = delaySummary();
     $('#delay-banner').hidden = !s;
     $('#delay-banner').textContent = s ? `${s}(変える)` : '';
-    $('#delay-banner-search').hidden = !s;
-    $('#delay-banner-search').textContent = s ? `${s}。運行状況のタブで変えられます。` : '';
+    const shortcut = state.shortcutNotice;
+    $('#delay-banner-search').hidden = !s && !shortcut;
+    $('#delay-banner-search').textContent = [shortcut, s ? `${s}。運行状況のタブで変えられます。` : ''].filter(Boolean).join(' ');
   }
   $('#delay-banner').addEventListener('click', () => { renderStatus(); show('status'); });
 
@@ -331,6 +432,45 @@
   }));
 
   const legDelay = (net, l) => (l.type === 'ride' ? infoOf(net, l).delay : 0);
+  function delayOrigin(info, line) {
+    const source = E.delaySourceOf({ id: info.id, line: line.id }, state.delays);
+    if (source === 'trip' || source === 'line') return '手入力';
+    if (source === 'autoTrip' || source === 'autoLine') return line.id === 'nnr' ? '西鉄の自動' : line.short;
+    return '';
+  }
+
+  function routeRideEntries(net, journey) {
+    return journey.legs.filter((l) => l.type === 'ride').map((l) => ({ leg: l, info: infoOf(net, l), line: lineOf(net, l.route) }));
+  }
+  function compareScheduledRoute(journey) {
+    const actual = routeRideEntries(state.net, journey);
+    if (!actual.length) return { delay: null, missed: null, baseline: false };
+    const scheduledNet = netFor(state.holiday, false);
+    const options = state.arriveBy
+      ? { arriveBy: true, via: state.via || undefined }
+      : { window: 120, via: state.via || undefined };
+    const currentOrder = state.all.slice(0, state.shown).sort(SORTS[state.sort]);
+    if (!E.isTopRankedJourney(currentOrder, journey.key)) return { delay: null, missed: null, baseline: false };
+    const result = E.search(scheduledNet, state.from, state.to, state.t0, options);
+    const describe = (entries) => entries.map(({ leg, info, line }) => ({
+      id: info.id, line: line.id, headsign: info.headsign, type: info.type, dep: leg.dep - (info.delay || 0),
+    }));
+    const actualRides = describe(actual);
+    const baselineOrder = (result.journeys || []).slice().sort(SORTS[state.sort]);
+    const baseJourney = E.baselineJourneyAtRank(currentOrder, baselineOrder, journey.key);
+    if (!baseJourney) return { delay: null, missed: null, baseline: false };
+    const baselineRides = describe(routeRideEntries(scheduledNet, baseJourney));
+    const delay = Math.max(0, journey.arr - baseJourney.arr);
+    const missedIndex = E.missedTransferIndex(actualRides, baselineRides);
+    const missed = missedIndex > 0
+      ? {
+        stop: state.net.stops[actual[missedIndex - 1].leg.to].name,
+        train: baselineRides[missedIndex], alternateLine: baselineRides[missedIndex].line !== actualRides[missedIndex].line,
+        delay,
+      }
+      : null;
+    return { delay, missed, baseline: true };
+  }
 
   // 柱の中身(乗車区間・乗換駅・乗換回数)
   function pillContent(net, j) {
@@ -448,6 +588,7 @@
   function openDetail(j) {
     const net = state.net;
     state.current = j;
+    const comparison = compareScheduledRoute(j);
     const rows = [];
     const stopRow = (time, stop, label) =>
       `<li class="stop-row"><time>${time != null ? E.fmt(time) : ''}</time><i class="nd"></i><span class="stop-name">${esc(stop.name)}<small>${esc(label || '')}</small></span></li>`;
@@ -463,16 +604,26 @@
         const mids = [];
         for (let p = l.fromPos + 1; p < l.toPos; p++) mids.push(`<span class="num">${E.fmt(route.dep[l.trip][p])}</span><span>${esc(net.stops[route.stops[p]].name)}</span>`);
         const cur = state.delays.trip[info.id];
+        const delay = info.delay || 0, origin = delay ? delayOrigin(info, line) : '';
         const opts = DELAY_STEPS.map((m) => `<option value="${m}"${(cur ?? -1) === m ? ' selected' : ''}>${m ? m + '分遅れ' : '遅れなし'}</option>`).join('');
         rows.push(`<li class="leg-row"><span></span><i class="lr" style="background:${line.color}"></i><div class="leg-body">
           <div class="leg-head">${badge(line)}<div><div class="leg-name">${esc(line.name)}</div><div class="leg-sub">${esc(info.type)} ${esc(info.headsign)}行${info.delay ? ` <b class="late-text">${info.delay}分遅れで計算</b>` : ''}</div></div></div>
-          <div class="leg-sub">${l.toPos - l.fromPos}駅 ・ ${l.arr - l.dep}分</div>
+          <div class="leg-times"><div><span>乗る</span><b>${E.fmt(l.dep - delay)}${delay ? ` → ${E.fmt(l.dep)}` : ''}</b><small>${esc(net.stops[l.from].name)}${delay ? ` ・${delay}分遅れ` : ''}</small></div><div><span>降りる</span><b>${E.fmt(l.arr - delay)}${delay ? ` → ${E.fmt(l.arr)}` : ''}</b><small>${esc(net.stops[l.to].name)}${origin ? ` ・${esc(origin)}` : ''}</small></div></div>
+          <div class="leg-sub">${l.toPos - l.fromPos}駅 ・ ${l.arr - l.dep}分${origin ? ` ・遅れ: ${esc(origin)}` : ''}</div>
           ${line.id === 'nnr' ? posLink('西鉄の走行位置を見る') : ''}
           ${mids.length ? `<button type="button" class="mid-toggle" data-mid="${i}">途中の駅(${mids.length})</button><div class="mids" id="mid-${i}" hidden>${mids.join('')}</div>` : ''}
           <label class="trip-delay">この列車の遅れ <select data-trip="${esc(info.id)}" data-label="${esc(`${E.fmt(l.dep - (info.delay || 0))} ${net.stops[l.from].name}発 ${line.short} ${info.type} ${info.headsign}行`)}"><option value="">${cur == null ? '路線の設定のまま' : '列車の指定を外す'}</option>${opts}</select></label>
         </div></li>`);
         const next = j.legs[i + 1];
-        if (!next || next.type !== 'ride' || next.from !== l.to) rows.push(stopRow(l.arr, net.stops[l.to], `${E.fmt(l.arr)} 着`));
+        if (!next || next.type !== 'ride' || next.from !== l.to) {
+          let k = i + 1, walk = 0;
+          while (k < j.legs.length && j.legs[k].type === 'walk') { walk += j.legs[k].dur; k++; }
+          const transfer = j.legs[k]?.type === 'ride' ? j.legs[k].dep - l.arr : null;
+          const lateRisk = transfer != null && transfer < walk;
+          const note = transfer == null ? `${E.fmt(l.arr)} 着` : `${E.fmt(l.arr)} 着 ・乗換 ${transfer}分(徒歩 ${walk}分)${lateRisk ? ' ・遅れで乗換不可' : ''}`;
+          rows.push(stopRow(l.arr, net.stops[l.to], note));
+          if (lateRisk) rows.push(`<li class="transfer-alert">遅れで乗換時間が徒歩分を下回っています。駅係員に確認してください。</li>`);
+        }
       } else {
         if (!prev) rows.push(stopRow(l.dep, net.stops[l.from], '出発'));
         const next = j.legs[i + 1];
@@ -483,8 +634,19 @@
       }
     });
 
+    const totalDelay = comparison.delay;
+    const arrivalTripDelay = E.finalRideDelay(routeRideEntries(net, j).map(({ info }) => ({ delay: info.delay })));
+    const missedText = comparison.missed && totalDelay
+      ? comparison.missed.alternateLine
+        ? `定刻なら${comparison.missed.train.headsign}行へ乗換予定でしたが、遅れで別路線を利用し、到着が${totalDelay}分遅くなります。`
+        : `定刻なら乗れた${comparison.missed.train.headsign}行に乗れず、${comparison.missed.stop}で次の便になり、到着が${totalDelay}分遅くなります。`
+      : '';
+    const delayText = comparison.baseline
+      ? totalDelay ? `合計 ${totalDelay}分遅れ` : '遅れなし'
+      : arrivalTripDelay ? `到着便は定刻より${arrivalTripDelay}分遅れ` : '到着便は定刻';
     $('#detail-body').innerHTML = `
-      <section class="sum">
+      <section class="sum"><p class="delay-outlook"><span>見込み ${E.fmt(j.dep)} 発 → ${E.fmt(j.arr)} 着</span><strong class="delay-total">${delayText}</strong></p>
+        ${missedText ? `<p class="transfer-alert">${esc(missedText)}</p>` : ''}
         <div class="sum-time">${E.fmt(j.dep)}<span>→</span>${E.fmt(j.arr)}</div>
         <div class="sum-meta"><span>所要 <b>${j.dur}</b>分</span><span>乗車 <b>${j.ride}</b>分</span><span>乗換 <b>${j.transfers}</b>回</span><span><b>${j.fare.toLocaleString()}</b>円</span>
           <span class="tags">${(j.tags || []).map((t) => `<i class="tag tag-${t}">${t}</i>`).join('')}</span></div>
@@ -530,18 +692,29 @@
   // ---- 遅れ(運行状況) ----
   function saveDelays() { state.delays.date = opDay(); store.set('delays', state.delays); renderDelayBanners(); }
   function renderStatus() {
+    const sourceStates = store.get('shortcutSourceStates', []);
+    $('#source-status-list').innerHTML = sourceStates.length ? sourceStates.map((x) => `<li><b>${esc(x.name)}</b><span>${esc(x.status)}</span><small>${esc(x.at || '')}</small></li>`).join('') : '<li class="source-empty">ショートカットからの受取はありません。#nnr=…&jr=…&subway=… を付けて開くと、受取結果がここに表示されます。</li>';
     $('#status-list').innerHTML = D.LINES.map((l) => {
       const auto = state.delays.autoLine?.[l.id];
       const m = state.delays.line[l.id] ?? auto ?? 0;
-      return `<li>${badge(l)}<div class="grow"><b>${esc(l.name)}</b><small>${m ? `${m}分遅れで計算中${auto != null && state.delays.line[l.id] == null ? ' (自動)' : ''}` : '遅れなし'}</small>${l.id === 'nnr' ? posLink('走行位置') : ''}</div>
+      const source = l.id === 'kuko' || l.id === 'hako' || l.id === 'nana' ? 'subway' : l.id;
+      const autoText = auto != null && state.delays.line[l.id] == null ? ` (${autoStamp(state.delays.autoLineUpdatedAt?.[l.id], source)})` : '';
+      return `<li>${badge(l)}<div class="grow"><b>${esc(l.name)}</b><small>${m ? `${m}分遅れで計算中${autoText}` : '遅れなし'}</small>${l.id === 'nnr' ? posLink('走行位置') : ''}</div>
         <div class="stepper" data-line="${l.id}"><button type="button" data-d="-5" aria-label="${esc(l.short)}の遅れを5分減らす"${m ? '' : ' disabled'}>−</button><span class="num">${m}分</span><button type="button" data-d="5" aria-label="${esc(l.short)}の遅れを5分増やす">＋</button></div></li>`;
     }).join('');
     const trips = Object.keys(state.delays.trip);
     const manualTripHtml = trips.map((id) =>
       `<li><div class="grow"><b>${esc(state.delays.tripLabel[id] || id)}</b><small>${state.delays.trip[id]}分遅れで計算中</small></div><button type="button" class="ghost-btn" data-untrip="${esc(id)}">外す</button></li>`).join('');
-    const autoTrips = Object.keys(state.delays.autoTrip || {});
-    const autoTripHtml = autoTrips.map((id) =>
-      `<li><div class="grow"><b>${esc(state.delays.autoTripLabel?.[id] || id)}</b><small>${state.delays.autoTrip[id]}分遅れで計算中 (西鉄から自動取得)</small></div></li>`).join('');
+    const service = serviceDay(new Date());
+    const trainById = new Map(E.TRIPS[E.isHoliday(service.day) ? 'holiday' : 'weekday'].map((trip) => [trip.id, trip]));
+    const autoTrips = Object.keys(state.delays.autoTrip || {}).filter((id) => state.delays.autoTrip[id]).map((id) => ({
+      id, trip: trainById.get(id), passed: E.tripArrivalHasPassed(trainById.get(id), state.delays.autoTrip[id], service.t),
+    }));
+    const autoTripItem = ({ id }) => `<li><div class="grow"><b>${esc(state.delays.autoTripLabel?.[id] || id)}</b><small>${state.delays.autoTrip[id]}分遅れで計算中 (西鉄 ${autoStamp(state.delays.autoTripUpdatedAt?.[id], 'nnr')})</small></div></li>`;
+    const activeAutoTrips = autoTrips.filter((item) => !item.passed).map(autoTripItem).join('');
+    const pastAutoTrips = autoTrips.filter((item) => item.passed).map(autoTripItem).join('');
+    const pastAutoTripGroup = pastAutoTrips ? `<li class="past-trip-group"><details><summary>見込み到着済みの便 (${autoTrips.filter((item) => item.passed).length}本)</summary><ul class="status-list">${pastAutoTrips}</ul></details></li>` : '';
+    const autoTripHtml = activeAutoTrips + pastAutoTripGroup;
     $('#trip-delay-list').innerHTML = manualTripHtml + autoTripHtml;
     $('#official-links').innerHTML = OFFICIAL.map(([name, url]) => `<li><a href="${url}" target="_blank" rel="noopener">${esc(name)} ↗</a></li>`).join('');
   }
@@ -558,7 +731,11 @@
     saveDelays(); renderStatus();
   });
   $('#btn-delay-clear').addEventListener('click', () => {
-    state.delays = { date: opDay(), line: {}, autoLine: {}, autoTrip: {}, autoTripLabel: {}, trip: {}, tripLabel: {} };
+    state.delays = { date: opDay(), line: {}, autoLine: {}, autoLineUpdatedAt: {}, autoTrip: {}, autoTripLabel: {}, autoTripUpdatedAt: {}, trip: {}, tripLabel: {} };
+    state.shortcutNotice = '';
+    state.shortcutNoticeDate = '';
+    store.set('shortcutNotice', null);
+    store.set('shortcutSourceStates', []);
     saveDelays(); renderStatus(); toast('遅れをすべて消しました');
   });
 
@@ -581,7 +758,9 @@
     if (source.length > MAX_SHORTCUT_VALUE_LENGTH) throw new Error('受取データが大きすぎます。');
     const b64 = source.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
     if (b64.length % 4 === 1) throw new Error('Base64データの形式が違います。');
-    const bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4));
+    let bin;
+    try { bin = atob(b64 + '='.repeat((4 - b64.length % 4) % 4)); }
+    catch (err) { throw new Error('Base64形式が正しくありません。ショートカットの設定を確認してください。'); }
     const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
     return new TextDecoder().decode(bytes);
   }
@@ -634,63 +813,72 @@
     const params = new URLSearchParams(raw.replace(/\+/g, '%2B'));
     history.replaceState(history.state, '', `${location.pathname}${location.search}`);
     const statuses = [];
+    const receivedAt = new Date().toISOString();
     let nnr = null, nnrStamp = '';
+    const duplicatedSources = ['nnr', 'jr', 'subway'].every((key) => params.has(key)) &&
+      params.get('nnr') === params.get('jr') && params.get('jr') === params.get('subway');
+    if (duplicatedSources) {
+      statuses.push('西鉄: 同じ内容が3項目に渡され未反映', 'JR: 同じ内容が3項目に渡され未反映', '地下鉄: 同じ内容が3項目に渡され未反映');
+    } else {
     if (params.has('nnr')) {
       try {
         const feed = E.parseNnrFeed(decodeShortcutValue(params.get('nnr')));
         nnr = E.matchNnrTrainDelays(feed.trains, serviceDay(new Date()).t, E.isHoliday(serviceDay(new Date()).day));
         nnrStamp = feed.sourceFetchedAt;
-        state.delays.autoLine.nnr = 0;
-        state.delays.autoTrip = nnr.delays;
-        state.delays.autoTripLabel = nnr.labels;
+        E.mergeAutomaticLineDelays(state.delays, { nnr: 0 }, receivedAt);
+        E.mergeAutomaticTripDelays(state.delays, nnr.delays, nnr.labels, receivedAt);
         statuses.push('西鉄: 反映');
       } catch (err) {
-        E.clearAutomaticDelaySource(state.delays, 'nnr');
         statuses.push(`西鉄: 失敗 (${err.message || err})`);
       }
     } else {
-      E.clearAutomaticDelaySource(state.delays, 'nnr');
       statuses.push('西鉄: 未受取');
     }
     if (params.has('jr')) {
       try {
         const delay = parseJrShortcut(decodeShortcutValue(params.get('jr')));
         if (delay == null) {
-          E.clearAutomaticDelaySource(state.delays, 'jr');
           statuses.push('JR: 分数を確認できず未反映');
         }
-        else { state.delays.autoLine.jr = delay; statuses.push(`JR: ${delay ? `${delay}分遅れ` : '通常'}`); }
+        else { E.mergeAutomaticLineDelays(state.delays, { jr: delay }, receivedAt); statuses.push(`JR: ${delay ? `${delay}分遅れ` : '通常'}`); }
       } catch (err) {
-        E.clearAutomaticDelaySource(state.delays, 'jr');
         statuses.push(`JR: 失敗 (${err.message || err})`);
       }
     } else {
-      E.clearAutomaticDelaySource(state.delays, 'jr');
       statuses.push('JR: 未受取');
     }
     if (params.has('subway')) {
       try {
         const result = parseSubwayShortcut(decodeShortcutValue(params.get('subway')));
         if (result.recognized) {
-          E.clearAutomaticDelaySource(state.delays, 'subway');
-          Object.assign(state.delays.autoLine, result.lineDelays);
+          E.mergeAutomaticLineDelays(state.delays, result.lineDelays, receivedAt);
           statuses.push('地下鉄: 反映');
         } else {
-          E.clearAutomaticDelaySource(state.delays, 'subway');
           statuses.push('地下鉄: 情報を判別できず未反映');
         }
       } catch (err) {
-        E.clearAutomaticDelaySource(state.delays, 'subway');
         statuses.push(`地下鉄: 失敗 (${err.message || err})`);
       }
     } else {
-      E.clearAutomaticDelaySource(state.delays, 'subway');
       statuses.push('地下鉄: 未受取');
     }
-    state.delays.autoFetchedAt = new Date().toISOString();
+    }
+    state.delays.autoFetchedAt = receivedAt;
+    store.set('shortcutSourceStates', statuses.map((status) => ({ name: status.split(':')[0], status: status.slice(status.indexOf(':') + 1).trim(), at: new Date(receivedAt).toLocaleString('ja-JP'), atIso: receivedAt })));
+    const failures = statuses.filter((status) => !status.endsWith(': 未受取') && /失敗|未反映|判別できず|確認できず/.test(status));
+    const unmatched = nnr?.unmatched || 0;
+    const receivedSummary = [];
+    if (params.has('nnr')) receivedSummary.push(`西鉄の遅れ${Object.values(nnr?.delays || {}).filter(Boolean).length}本`);
+    receivedSummary.push(...statuses.filter((s) => !s.startsWith('西鉄:') && !s.endsWith(': 未受取')).map((s) => s.replace(': ', ' ')));
+    const failureDetails = [...failures, ...(unmatched ? [`西鉄${unmatched}本は便を照合できず未反映`] : [])];
+    state.shortcutNotice = failureDetails.length
+      ? `ショートカット: ${failureDetails.join(' / ')}。運行状況で確認してください。`
+      : `ショートカット受取: ${receivedSummary.join(' / ')}`;
+    state.shortcutNoticeDate = opDay();
+    store.set('shortcutNotice', { date: opDay(), message: state.shortcutNotice });
     saveDelays(); renderStatus(); renderDelayBanners();
     $('#delay-updated').textContent = `ショートカットで受取: ${new Date().toLocaleString('ja-JP')}${nnrStamp ? ` / 西鉄在線データ生成: ${new Date(nnrStamp).toLocaleString('ja-JP')}` : ''}`;
-    proxyStatus.textContent = `${statuses.join(' / ')}${nnr?.unmatched ? ` / 一意に対応しなかった西鉄${nnr.unmatched}列車は未反映` : ''}`;
+    proxyStatus.textContent = `${statuses.join(' / ')}${unmatched ? ` / 一意に対応しなかった西鉄${unmatched}列車は未反映` : ''}`;
   }
   window.addEventListener('hashchange', receiveShortcutData);
 
@@ -753,7 +941,10 @@
     const failed = (message) => {
       lastDelayFailureAt = Date.now();
       store.set('delayFailedAt', lastDelayFailureAt);
+      const at = new Date().toISOString();
+      store.set('shortcutSourceStates', ['西鉄', 'JR', '地下鉄'].map((name) => ({ name, status: 'GASから取得できず。前回の値を保持中', at: new Date(at).toLocaleString('ja-JP'), atIso: at })));
       proxyStatus.textContent = message;
+      renderStatus(); renderDelayBanners();
       cleanup(false);
     };
     timer = setTimeout(() => failed('取得できませんでした。手入力を利用してください。'), 15000);
@@ -761,11 +952,11 @@
       if (!result || !result.ok || !result.fetchedAt) {
         failed(result?.error || '取得できませんでした。手入力を利用してください。'); return;
       }
-      state.delays.autoLine = result.lineDelays || {};
+      const fetchedAt = result.fetchedAt;
+      E.mergeAutomaticLineDelays(state.delays, result.lineDelays || {}, fetchedAt);
       const sd = serviceDay(new Date());
       const nnr = E.matchNnrTrainDelays(result.trains || [], sd.t, E.isHoliday(sd.day));
-      state.delays.autoTrip = nnr.delays;
-      state.delays.autoTripLabel = nnr.labels;
+      E.mergeAutomaticTripDelays(state.delays, nnr.delays, nnr.labels, result.sources?.nnr?.sourceFetchedAt || fetchedAt);
       state.delays.autoFetchedAt = result.fetchedAt;
       const stamp = new Date(result.fetchedAt).toLocaleString('ja-JP');
       const nnrFetchedAt = result.sources?.nnr?.sourceFetchedAt;
@@ -773,6 +964,11 @@
       lastDelayFailureAt = 0;
       store.set('delayUpdated', result.fetchedAt);
       store.set('delayFailedAt', 0);
+      store.set('shortcutSourceStates', Object.entries(result.sources || {}).map(([name, source]) => ({
+        name: name === 'nnr' ? '西鉄' : name === 'jr' ? 'JR' : name === 'subway' ? '地下鉄' : name,
+        status: source.note || source.status || '取得情報なし', at: new Date(source.sourceFetchedAt || result.fetchedAt).toLocaleString('ja-JP'),
+        atIso: source.sourceFetchedAt || result.fetchedAt,
+      })));
       $('#delay-updated').textContent = `最終取得: ${stamp}${nnrFetchedAt ? ` / 西鉄在線データ生成: ${new Date(nnrFetchedAt).toLocaleString('ja-JP')}` : ''} (西鉄は一意に対応できた便、その他は路線単位で反映)`;
       saveDelays(); renderStatus();
       proxyStatus.textContent = `${result.message || '取得しました。'}${nnr.unmatched ? ` アプリの便に一意に対応しなかった西鉄${nnr.unmatched}列車は自動反映せず、必要なら手入力してください。` : ''}`;

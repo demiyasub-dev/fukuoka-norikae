@@ -65,13 +65,58 @@
   }
 
   // ---- ネットワーク(遅れを反映した時刻で、同じ停車駅の列車を系統にまとめる) ----
-  //   delays: { line: {路線ID: 分}, trip: {列車ID: 分} }   列車ごとの指定が路線の指定より優先
+  //   手入力の列車 > 手入力の路線 > 自動の列車 > 自動の路線
+  function delaySourceOf(trip, delays) {
+    if (!delays) return '';
+    if (delays.trip && delays.trip[trip.id] != null) return 'trip';
+    if (delays.line && delays.line[trip.line] != null) return 'line';
+    if (delays.autoTrip && delays.autoTrip[trip.id] != null) return 'autoTrip';
+    if (delays.autoLine && delays.autoLine[trip.line] != null) return 'autoLine';
+    return '';
+  }
   function delayOf(trip, delays) {
-    if (!delays) return 0;
-    if (delays.trip && delays.trip[trip.id] != null) return delays.trip[trip.id];
-    if (delays.line && delays.line[trip.line] != null) return delays.line[trip.line];
-    if (delays.autoTrip && delays.autoTrip[trip.id] != null) return delays.autoTrip[trip.id];
-    return (delays.autoLine && delays.autoLine[trip.line]) || 0;
+    const source = delaySourceOf(trip, delays);
+    if (source === 'trip') return delays.trip[trip.id];
+    if (source === 'line') return delays.line[trip.line];
+    if (source === 'autoTrip') return delays.autoTrip[trip.id];
+    if (source === 'autoLine') return delays.autoLine[trip.line] || 0;
+    return 0;
+  }
+  // Compare corresponding rows from searches made with the same request.
+  function baselineJourneyAtRank(actualJourneys, baselineJourneys, selectedKey) {
+    const rank = actualJourneys.findIndex((journey) => journey.key === selectedKey);
+    return rank >= 0 ? (baselineJourneys[rank] || null) : null;
+  }
+  function isTopRankedJourney(orderedJourneys, selectedKey) {
+    return !!orderedJourneys.length && orderedJourneys[0].key === selectedKey;
+  }
+  function finalRideDelay(rides) {
+    for (let i = rides.length - 1; i >= 0; i--) {
+      if (rides[i] && rides[i].delay != null) return Math.max(0, Number(rides[i].delay) || 0);
+    }
+    return 0;
+  }
+  function countAutomaticTripFreshness(delays, isPrevious) {
+    let current = 0, previous = 0;
+    for (const [id, delay] of Object.entries(delays.autoTrip || {})) {
+      if (!delay) continue;
+      if (isPrevious(id, delays.autoTripUpdatedAt?.[id])) previous++;
+      else current++;
+    }
+    return { current, previous };
+  }
+  function estimatedTripArrival(trip, delay = 0) {
+    if (!trip || !Array.isArray(trip.arr) || !trip.arr.length) return null;
+    return trip.arr[trip.arr.length - 1] + Math.max(0, Number(delay) || 0);
+  }
+  function tripArrivalHasPassed(trip, delay, now) {
+    const arrival = estimatedTripArrival(trip, delay);
+    return arrival != null && arrival < now;
+  }
+  function missedTransferIndex(actualRides, baselineRides) {
+    let common = 0;
+    while (common < baselineRides.length && common < actualRides.length && baselineRides[common].id === actualRides[common].id) common++;
+    return common > 0 && common < baselineRides.length && common < actualRides.length ? common : -1;
   }
 
   function buildNetwork(holiday, delays) {
@@ -118,13 +163,13 @@
       const stationNo = m ? Number(m[1]) : 0;
       const stationName = line && stationNo > 0 && stationNo <= line.stations.length ? line.stations[stationNo - 1][0] : '';
       const stopIndex = stationName ? STOP_INDEX.get(`nnr:${stationName}`) : undefined;
-      if (!Number.isFinite(delay) || delay <= 0 || stopIndex === undefined || !live.trainType || !live.destStationName) { unmatched++; continue; }
+      if (!Number.isFinite(delay) || delay < 0 || stopIndex === undefined || !live.trainType || !live.destStationName) { if (delay > 0) unmatched++; continue; }
       const candidates = trips.filter((trip) => trip.line === 'nnr' && trip.type === live.trainType && trip.headsign === live.destStationName)
         .map((trip) => {
           const pos = trip.stops.indexOf(stopIndex);
           return pos < 0 ? null : { trip, delta: Math.abs(trip.arr[pos] + delay - now) };
         }).filter((candidate) => candidate && candidate.delta <= 12).sort((a, b) => a.delta - b.delta);
-      if (!candidates.length || (candidates.length > 1 && candidates[1].delta - candidates[0].delta < 4)) { unmatched++; continue; }
+      if (!candidates.length || (candidates.length > 1 && candidates[1].delta - candidates[0].delta < 4)) { if (delay > 0) unmatched++; continue; }
       const trip = candidates[0].trip;
       delays[trip.id] = Math.max(delays[trip.id] || 0, delay);
       labels[trip.id] = `${fmt(trip.dep[0])} ${trip.type} ${trip.headsign}行`;
@@ -461,15 +506,42 @@
   }
   function clearAutomaticDelaySource(delays, source) {
     if (!delays.autoLine) delays.autoLine = {};
+    if (!delays.autoLineUpdatedAt) delays.autoLineUpdatedAt = {};
+    if (!delays.autoTripUpdatedAt) delays.autoTripUpdatedAt = {};
     if (source === 'nnr') {
       delete delays.autoLine.nnr;
+      delete delays.autoLineUpdatedAt.nnr;
       delays.autoTrip = {};
       delays.autoTripLabel = {};
-    } else if (source === 'jr') delete delays.autoLine.jr;
-    else if (source === 'subway') for (const id of ['kuko', 'hako', 'nana']) delete delays.autoLine[id];
+      delays.autoTripUpdatedAt = {};
+    } else if (source === 'jr') { delete delays.autoLine.jr; delete delays.autoLineUpdatedAt.jr; }
+    else if (source === 'subway') for (const id of ['kuko', 'hako', 'nana']) { delete delays.autoLine[id]; delete delays.autoLineUpdatedAt[id]; }
+  }
+  function mergeAutomaticLineDelays(delays, updates, fetchedAt) {
+    delays.autoLine ||= {};
+    delays.autoLineUpdatedAt ||= {};
+    for (const [id, value] of Object.entries(updates || {})) {
+      if (!Number.isFinite(Number(value))) continue;
+      delays.autoLine[id] = Number(value);
+      delays.autoLineUpdatedAt[id] = fetchedAt;
+    }
+  }
+  function mergeAutomaticTripDelays(delays, updates, labels, fetchedAt) {
+    delays.autoTrip ||= {};
+    delays.autoTripLabel ||= {};
+    delays.autoTripUpdatedAt ||= {};
+    for (const [id, value] of Object.entries(updates || {})) {
+      if (!Number.isFinite(Number(value))) continue;
+      delays.autoTrip[id] = Number(value);
+      if (labels && labels[id]) delays.autoTripLabel[id] = labels[id];
+      delays.autoTripUpdatedAt[id] = fetchedAt;
+    }
   }
   function parseNnrFeed(feed, nowMs = Date.now()) {
-    if (typeof feed === 'string') feed = JSON.parse(feed.replace(/^\uFEFF/, ''));
+    if (typeof feed === 'string') {
+      try { feed = JSON.parse(feed.replace(/^\uFEFF/, '')); }
+      catch (err) { throw new Error('西鉄在線データを読み取れません。ショートカットの取得内容を確認してください。'); }
+    }
     if (!feed || feed.fileVersion !== '1.0.0.0' || !Array.isArray(feed.locationObjects) || !feed.locationObjects.length) throw new Error('西鉄在線データの形式または版が違います。');
     const m = String(feed.fileCreatedTime || '').match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/);
     const at = m ? new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+09:00`).getTime() : NaN;
@@ -477,12 +549,12 @@
     if (!Number.isFinite(age) || age < -180000 || age > 180000) throw new Error('西鉄在線データが古いか、生成時刻を読めません。');
     const trains = feed.locationObjects.flatMap((loc) => {
       const info = (loc.trainInfoObjects || [])[0], delay = Number(loc.delay), row = Number(loc.locationRow);
-      if (!info || !Number.isFinite(delay) || delay <= 0) return [];
+      if (!info || !Number.isFinite(delay) || delay < 0) return [];
       return [{ delay, trainType: info.trainType || '', destStationName: info.destStationName || '', stationNumber: nnrStationNumberForRow(row) }];
     });
     return { trains, sourceFetchedAt: new Date(at).toISOString(), liveCount: trains.length };
   }
 
-  const api = { toMin, fmt, isHoliday, buildNetwork, search, stationTimetable, calcFare, matchNnrTrainDelays, parseNnrFeed, nnrStationNumberForRow, clearAutomaticDelaySource, TRIPS, STOPS, BY_PLACE };
+  const api = { toMin, fmt, isHoliday, buildNetwork, search, stationTimetable, calcFare, matchNnrTrainDelays, parseNnrFeed, nnrStationNumberForRow, clearAutomaticDelaySource, mergeAutomaticLineDelays, mergeAutomaticTripDelays, delaySourceOf, delayOf, baselineJourneyAtRank, isTopRankedJourney, finalRideDelay, countAutomaticTripFreshness, estimatedTripArrival, tripArrivalHasPassed, missedTransferIndex, TRIPS, STOPS, BY_PLACE };
   root.TransitEngine = api;
 })(typeof window !== 'undefined' ? window : globalThis);

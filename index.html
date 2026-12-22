@@ -62,6 +62,29 @@
     </main>
   </section>
 
+  <form id="quick-search" class="quick-search" autocomplete="off" hidden>
+    <div class="quick-od">
+      <button type="button" data-target="from" id="quick-from" aria-label="出発駅を選ぶ"></button>
+      <button type="button" id="quick-swap" aria-label="出発と到着を入れ替え">⇅</button>
+      <button type="button" data-target="to" id="quick-to" aria-label="到着駅を選ぶ"></button>
+      <button type="button" id="quick-expand" aria-expanded="false" aria-controls="quick-extra" aria-label="検索条件の詳細を開く">詳細⌄</button>
+    </div>
+    <div class="quick-when">
+      <label class="quick-date-wrap"><input type="date" id="quick-date" aria-label="検索日"><span id="quick-date-label"></span></label>
+      <label class="quick-time-wrap"><input type="time" id="quick-time" aria-label="検索時刻"><span id="quick-time-label"></span></label>
+      <button type="button" id="quick-now">現在</button>
+      <button type="submit" class="quick-submit">検索</button>
+    </div>
+    <div id="quick-extra" class="quick-extra" hidden>
+      <button type="button" id="quick-via" data-target="via">経由: <span id="quick-via-value">指定なし</span></button>
+      <button type="button" id="quick-via-clear" hidden>経由を解除</button>
+      <div class="seg-ctl" id="quick-time-mode" role="radiogroup" aria-label="時刻の意味">
+        <button type="button" data-mode="dep" class="on">出発時刻</button>
+        <button type="button" data-mode="arr">到着時刻</button>
+      </div>
+    </div>
+  </form>
+
   <!-- 検索結果 -->
   <section id="screen-results" class="screen" hidden>
     <header class="appbar appbar-center">
@@ -112,6 +135,7 @@
       <p class="note-box">公式の運行情報を取り込めます。iPhoneのショートカットから開いた場合は、渡された情報を反映します。西鉄はアプリの便に一意に対応できた列車だけ列車単位で反映し、JR・地下鉄の路線単位の遅れは同じ路線の全列車に一律で反映します。遅れは今日だけ有効です。</p>
       <div class="auto-delay-controls"><label for="delay-proxy-url">GAS中継URL</label><input id="delay-proxy-url" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec"><button type="button" id="btn-delay-fetch">公式情報を取得</button><small id="delay-fetch-status" aria-live="polite">URLを設定すると利用できます。URLはこの端末に保存されます。</small></div>
       <p class="delay-updated" id="delay-updated" aria-live="polite"></p>
+      <h2 class="section-title">ショートカット／GASの受取状況</h2><ul class="source-status-list" id="source-status-list"></ul>
       <ul class="status-list" id="status-list"></ul>
       <ul class="trip-delay-list status-list" id="trip-delay-list"></ul>
       <button type="button" class="ghost-btn" id="btn-delay-clear">遅れをすべて消す</button>
