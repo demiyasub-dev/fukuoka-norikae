@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>福岡乗換</title>
+<meta name="theme-color" content="#0e1116">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Barlow+Semi+Condensed:wght@500;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- 経路検索 -->
+  <section id="screen-search" class="screen">
+    <header class="appbar">
+      <h1 class="brand">福岡乗換</h1>
+      <span class="chip" id="data-chip"></span>
+    </header>
+    <main class="page">
+      <form id="search-form" class="search-card" autocomplete="off">
+        <div class="od">
+          <div class="od-rail" aria-hidden="true"><i class="dot dot-from"></i><i class="rail"></i><i class="dot dot-to"></i></div>
+          <div class="od-fields">
+            <button type="button" id="btn-from" class="od-field" data-target="from"><span class="od-label">出発</span><span class="od-value" id="from-value"></span></button>
+            <button type="button" id="btn-to" class="od-field" data-target="to"><span class="od-label">到着</span><span class="od-value" id="to-value"></span></button>
+          </div>
+          <button type="button" id="btn-swap" class="icon-btn" aria-label="出発と到着を入れ替え">⇅</button>
+        </div>
+        <div class="fav-row">
+          <span class="od-label">よく使う駅から出発</span>
+          <div class="fav-chips" id="fav-chips"></div>
+        </div>
+        <div class="via-row">
+          <button type="button" id="btn-via" class="od-field via-field" data-target="via"><span class="od-label">経由</span><span class="od-value" id="via-value"></span></button>
+          <button type="button" id="btn-via-clear" class="icon-btn" aria-label="経由駅を外す" hidden>×</button>
+        </div>
+        <div class="seg-ctl" id="time-mode" role="radiogroup" aria-label="時刻の意味">
+          <button type="button" data-mode="dep" class="on">出発</button>
+          <button type="button" data-mode="arr">到着</button>
+        </div>
+        <div class="when">
+          <input type="date" id="in-date" aria-label="日付">
+          <input type="time" id="in-time" aria-label="時刻">
+          <button type="button" id="btn-now" class="ghost-btn">現在時刻</button>
+        </div>
+        <p class="day-note" id="day-note"></p>
+        <button type="submit" class="primary-btn">検索する</button>
+      </form>
+      <section class="recent" id="recent-wrap" hidden>
+        <h2 class="section-title">最近の検索</h2>
+        <ul id="recent-list" class="recent-list"></ul>
+      </section>
+      <p class="note-box" id="delay-banner-search" hidden></p>
+      <p class="fine" id="data-note"></p>
+    </main>
+  </section>
+
+  <!-- 検索結果 -->
+  <section id="screen-results" class="screen" hidden>
+    <header class="appbar appbar-center">
+      <button type="button" class="back-btn" data-back aria-label="戻る">←</button>
+      <div class="rt-title"><b id="rt-od"></b><small id="rt-sub"></small></div>
+      <span class="appbar-spacer"></span>
+    </header>
+    <button type="button" class="delay-banner" id="delay-banner" hidden></button>
+    <div class="tl-wrap" id="tl-wrap">
+      <div class="tl-scroll" id="tl-scroll"><div class="tl-inner" id="tl-inner"></div></div>
+      <button type="button" class="tl-arrow tl-left" id="tl-left" aria-label="前の経路">‹</button>
+      <button type="button" class="tl-arrow tl-right" id="tl-right" aria-label="後の経路">›</button>
+    </div>
+    <p class="empty" id="tl-empty" hidden></p>
+    <nav class="sort-tabs" id="sort-tabs" aria-label="並び替え">
+      <button type="button" data-sort="all" class="on">すべて</button>
+      <button type="button" data-sort="早">早</button>
+      <button type="button" data-sort="楽">楽</button>
+      <button type="button" data-sort="安">安</button>
+      <button type="button" data-sort="短">短</button>
+    </nav>
+  </section>
+
+  <!-- 経路詳細 -->
+  <section id="screen-detail" class="screen" hidden>
+    <header class="appbar appbar-center">
+      <button type="button" class="back-btn" data-back aria-label="戻る">←</button>
+      <div class="rt-title"><b>経路の詳細</b></div>
+      <button type="button" class="ghost-btn" id="btn-copy">コピー</button>
+    </header>
+    <main class="page" id="detail-body"></main>
+  </section>
+
+  <!-- 駅を選ぶ -->
+  <section id="screen-picker" class="screen" hidden>
+    <header class="appbar">
+      <button type="button" class="back-btn" data-back aria-label="戻る">←</button>
+      <input type="search" id="picker-q" class="picker-q" placeholder="駅名・よみで絞り込み(例: くるめ)">
+    </header>
+    <p class="fav-help" id="fav-help" hidden>押した駅を「よく使う駅」に登録します。★の駅をもう一度押すと解除。終わったら ← で戻ります。</p>
+    <main class="page" id="picker-list"></main>
+  </section>
+
+  <!-- 運行状況 -->
+  <section id="screen-status" class="screen" hidden>
+    <header class="appbar"><h1 class="brand">運行状況</h1></header>
+    <main class="page">
+      <p class="note-box">公式の運行情報を取り込めます。西鉄はアプリの便に一意に対応できた列車だけ列車単位で反映し、対応できない遅れは下の手入力または経路詳細から設定してください。JR・地下鉄の路線単位の遅れは同じ路線の全列車に一律で反映します。遅れは今日だけ有効です。</p>
+      <div class="auto-delay-controls"><label for="delay-proxy-url">GAS中継URL</label><input id="delay-proxy-url" type="url" inputmode="url" placeholder="https://script.google.com/macros/s/.../exec"><button type="button" id="btn-delay-fetch">公式情報を取得</button><small id="delay-fetch-status" aria-live="polite">URLを設定すると利用できます。URLはこの端末に保存されます。</small></div>
+      <p class="delay-updated" id="delay-updated" aria-live="polite"></p>
+      <ul class="status-list" id="status-list"></ul>
+      <ul class="trip-delay-list status-list" id="trip-delay-list"></ul>
+      <button type="button" class="ghost-btn" id="btn-delay-clear">遅れをすべて消す</button>
+      <h2 class="section-title">公式の運行情報</h2>
+      <ul class="link-list" id="official-links"></ul>
+    </main>
+  </section>
+
+  <!-- 駅情報 -->
+  <section id="screen-station" class="screen" hidden>
+    <header class="appbar"><h1 class="brand">駅の時刻表</h1></header>
+    <main class="page">
+      <button type="button" class="od-field station-pick" id="btn-station" data-target="station"><span class="od-label">駅</span><span class="od-value" id="station-value"></span></button>
+      <div class="seg-ctl" id="station-day" role="radiogroup" aria-label="ダイヤ">
+        <button type="button" data-day="weekday">平日</button>
+        <button type="button" data-day="holiday">土休日</button>
+      </div>
+      <div id="station-body"></div>
+    </main>
+  </section>
+
+  <!-- もっと見る -->
+  <section id="screen-more" class="screen" hidden>
+    <header class="appbar"><h1 class="brand">もっと見る</h1></header>
+    <main class="page">
+      <h2 class="section-title">ダイヤの選び方</h2>
+      <div class="seg-ctl" id="day-mode" role="radiogroup" aria-label="ダイヤの選び方">
+        <button type="button" data-mode="auto">日付から自動</button>
+        <button type="button" data-mode="weekday">常に平日</button>
+        <button type="button" data-mode="holiday">常に土休日</button>
+      </div>
+      <h2 class="section-title">収録している路線</h2>
+      <ul class="status-list" id="line-list"></ul>
+      <h2 class="section-title">このアプリについて</h2>
+      <p class="body-text">西鉄天神大牟田線・JR鹿児島本線(小倉〜大牟田)・福岡市地下鉄3線をまとめて検索する乗換案内です。時刻表は各社の公式サイトから取ったものです。JRの特急・新幹線は特急料金が要るため入れていません。臨時ダイヤや日による運休には対応していません。</p>
+      <h2 class="section-title">時刻表の出どころ</h2>
+      <ul class="source-list" id="source-list"></ul>
+      <button type="button" class="ghost-btn" id="btn-clear">検索履歴を消す</button>
+    </main>
+  </section>
+
+  <nav class="tabbar" id="tabbar" aria-label="メニュー">
+    <button type="button" data-tab="search" class="on"><span class="tab-ico" aria-hidden="true">⇄</span>経路検索</button>
+    <button type="button" data-tab="status"><span class="tab-ico" aria-hidden="true">◉</span>運行状況</button>
+    <button type="button" data-tab="station"><span class="tab-ico" aria-hidden="true">▤</span>駅情報</button>
+    <button type="button" data-tab="more"><span class="tab-ico" aria-hidden="true">…</span>もっと見る</button>
+  </nav>
+  <div class="toast" id="toast" role="status" hidden></div>
+</div>
+<script src="data.js" charset="utf-8"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
