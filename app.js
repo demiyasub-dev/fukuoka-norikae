@@ -180,6 +180,8 @@
   function renderQuickSearch() {
     if (!$('#quick-search')) return;
     const expanded = $('#quick-search').classList.contains('expanded');
+    if (document.activeElement !== $('#quick-date')) $('#quick-date').value = $('#in-date').value;
+    if (document.activeElement !== $('#quick-time')) $('#quick-time').value = $('#in-time').value;
     $('#quick-from').textContent = expanded ? state.from : `${state.from} → ${state.to}`;
     $('#quick-to').textContent = state.to;
     const [dateYear, dateMonth, dateDay] = ($('#quick-date').value || '').split('-').map(Number);
@@ -191,8 +193,6 @@
     }
     $('#quick-via-value').textContent = state.via || '指定なし';
     $('#quick-via-clear').hidden = !state.via;
-    if (document.activeElement !== $('#quick-date')) $('#quick-date').value = $('#in-date').value;
-    if (document.activeElement !== $('#quick-time')) $('#quick-time').value = $('#in-time').value;
     document.querySelectorAll('#quick-time-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.timeMode));
   }
   function syncQuickSearch() {
